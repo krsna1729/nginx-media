@@ -356,8 +356,9 @@ API can move it: which worker owns a program is a function of the program's name
 and `worker_processes`.  The graph reports it as `owner`, the same value
 everywhere.
 
-The shared owner directory (`src/core/ngx_media_owner_dir.c`, 256 slots in the
-master's mapping) is bookkeeping about that owner and never the decision: the
+The shared owner directory (4096 slots by default; set by
+[`media_owner_directory_limit`](configuration.md#media_owner_directory_limit-count))
+is bookkeeping about that owner and never the decision: the
 slot, its pid, the generation being served, the frame and source counts, the
 state, and a heartbeat the tick refreshes.  A read on another worker answers
 with those published figures, and a record whose owner has stopped heartbeating
@@ -698,9 +699,9 @@ their single sender-thread figures are not current shard-pool measurements.
   450 MiB/s because the bench's own reader pool is the limit there, not the
   server.
 - **Historical pre-sharding result:** eight live destinations cost the old
-  sender less than a tenth of a core.  The current 16-shard pool and 1000-output
-  limit are measured by `bench-capacity-curve`; do not use this row as a
-  current per-destination CPU estimate.
+  sender less than a tenth of a core.  Current per-destination cost is
+  measured by `bench-capacity-quality`; do not use this row as a current
+  per-destination CPU estimate.
 
 **The price of misplacement.**  Twelve publishers, two workers, identical
 publisher commands and identical offered rate, one program per publisher,

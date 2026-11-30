@@ -163,6 +163,7 @@ daemon off;
 error_log logs/error.log info;
 pid logs/nginx.pid;
 events {{ worker_connections 512; }}
+media_owner_directory_limit 256;
 {listeners}
 media_ingest_secret {run}/ingest.secret;
 media_rtmp_listen 127.0.0.1:{rtmp_port};
