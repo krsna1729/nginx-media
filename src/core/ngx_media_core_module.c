@@ -293,6 +293,10 @@ ngx_media_parse_msec(const ngx_str_t *value, ngx_msec_t *out)
 
 static ngx_command_t ngx_media_core_commands[] = {
 
+    { ngx_string("media_owner_directory_limit"),
+      NGX_MAIN_CONF|NGX_DIRECT_CONF|NGX_CONF_TAKE1,
+      ngx_conf_set_num_slot, 0,
+      offsetof(ngx_media_policy_t, owner_directory_limit), NULL },
     { ngx_string("media_stream_limit"),
       NGX_MAIN_CONF|NGX_DIRECT_CONF|NGX_CONF_TAKE1,
       ngx_media_object_limit_cmd, 0,
@@ -424,13 +428,35 @@ ngx_media_core_create_conf(ngx_cycle_t *cycle)
         return NULL;
     }
 
-    return ngx_media_policy_init(policy);
+    ngx_media_policy_init(policy);
+    policy->owner_directory_limit = NGX_CONF_UNSET;
+    return policy;
 }
 
 static char *
 ngx_media_core_init_conf(ngx_cycle_t *cycle, void *conf)
 {
-    (void) conf;
+    ngx_media_policy_t *policy = conf;
+    ngx_media_policy_t *previous = cycle->old_cycle->conf_ctx == NULL ? NULL
+        : (ngx_media_policy_t *) cycle->old_cycle->conf_ctx[ngx_media_core_module.index];
+
+    ngx_conf_init_value(policy->owner_directory_limit, NGX_MEDIA_OWNER_DIR_SLOTS);
+    if (policy->owner_directory_limit < 1
+        || policy->owner_directory_limit > NGX_MEDIA_OWNER_DIR_SLOTS)
+    {
+        ngx_log_error(NGX_LOG_EMERG, cycle->log, 0,
+                      "media_owner_directory_limit must be between 1 and %d",
+                      NGX_MEDIA_OWNER_DIR_SLOTS);
+        return NGX_CONF_ERROR;
+    }
+
+    if (previous != NULL
+        && policy->owner_directory_limit != previous->owner_directory_limit)
+    {
+        ngx_log_error(NGX_LOG_EMERG, cycle->log, 0,
+                      "changing media_owner_directory_limit requires a restart");
+        return NGX_CONF_ERROR;
+    }
 
     /*
      * init_module failures terminate the master; configuration failures keep
@@ -469,7 +495,7 @@ ngx_media_object_limit_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     if (cmd->offset == offsetof(ngx_media_policy_t, stream_limit)
         && n > NGX_MEDIA_STREAM_LIMIT_DEFAULT)
     {
-        return "must not exceed the shared owner directory ceiling (256)";
+        return "must not exceed 256 streams per worker";
     }
     *slot = n;
     return NGX_CONF_OK;
@@ -747,7 +773,7 @@ ngx_media_core_init_module(ngx_cycle_t *cycle)
      * forked, so every worker inherits the same pages (goal doc 22).  It holds
      * small bookkeeping only: owner slot and pid, generation, heartbeat.
      */
-    if (ngx_media_owner_dir_shm_create(cycle, NGX_MEDIA_OWNER_DIR_SLOTS,
+    if (ngx_media_owner_dir_shm_create(cycle, policy->owner_directory_limit,
                                        cycle->log) != NGX_OK) {
         return NGX_ERROR;
     }

@@ -26,6 +26,7 @@ typedef struct {
     ngx_uint_t   switchback;
     ngx_uint_t   srt_egress_workers;
     ngx_uint_t   hls_push_egress_workers;
+    ngx_int_t    owner_directory_limit;
     ngx_uint_t   stream_limit;
     ngx_uint_t   source_limit;
     ngx_uint_t   destination_limit;

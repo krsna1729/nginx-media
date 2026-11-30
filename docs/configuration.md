@@ -56,11 +56,17 @@ API creation returns HTTP 503 when the local budget has no room. A desired
 document preflights its distinct new objects before changing configuration;
 deletions do not provide speculative credits for objects that may still be
 retained. Transport-specific queue/session limits can refuse admission sooner.
-The 256-stream ceiling also matches the shared owner-directory capacity.
 
 These object counts are not a process memory, thread or FD limit. Use
 `worker_connections`, `media_egress_workers` and the service/container budgets
 in [`deployment.md`](deployment.md) for those separate resources.
+
+### `media_owner_directory_limit <count>;`
+
+Sets the number of owner records shared by all workers. The default is 4096;
+the range is 1–4096. When all records are in use, a stream that needs a new
+record cannot admit publishers until a record is released or becomes stale.
+Changing the limit requires a full restart, not a reload.
 
 ### `media_hls <directory>;`
 
