@@ -169,7 +169,7 @@ media_rtmp_listen 127.0.0.1:{rtmp_port};
 http {{
     access_log off;
     keepalive_requests 10000;
-    keepalive_timeout 60s;
+    keepalive_timeout 5m;
     server {{
         listen 127.0.0.1:{api_port};
         location /media/api/ {{ media_api; }}
@@ -446,7 +446,17 @@ http {{
             # Keeping the old direct publishers across a same-count reload
             # gives the new generation room for the refused 257th directory
             # identity, without changing any production capacity constant.
-            request(stream_path, "DELETE")
+            assert request(stream_path, "DELETE", conn=owner)["deleted"]
+
+            def capacity_released():
+                return all(
+                    request(stream_path, conn=conn, expected=(200, 404)).get("error")
+                    == "stream_not_found"
+                    and "nginx_media_streams_draining 0" in request("/metrics", conn=conn).splitlines()
+                    for conn in (owner, replica)
+                )
+
+            await_condition("owner and replica release the previous stream", capacity_released)
             names = [f"directory{i}" for i in range(2000)
                      if fnv(f"live/directory{i}") % 4 == 3][:257]
             directory_keys = []
