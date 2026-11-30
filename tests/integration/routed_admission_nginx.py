@@ -443,9 +443,10 @@ http {{
             print(f"real socket/repair journal saturation accepted {accepted_updates} updates, "
                   "refused atomically, repaired and reused capacity")
 
-            # Fill the configured directory within the hard model cap.
+            # Fill 256 real records within the hard per-generation model cap.
             # Keeping the old direct publishers across a same-count reload
-            # gives the new generation room for the refused 257th identity.
+            # gives the new generation room for the refused 257th directory
+            # identity, without changing any production capacity constant.
             assert request(stream_path, "DELETE", conn=owner)["deleted"]
 
             def capacity_released():

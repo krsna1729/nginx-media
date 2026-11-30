@@ -356,8 +356,9 @@ API can move it: which worker owns a program is a function of the program's name
 and `worker_processes`.  The graph reports it as `owner`, the same value
 everywhere.
 
-The shared owner directory (`src/core/ngx_media_owner_dir.c`, 256 slots in the
-master's mapping) is bookkeeping about that owner and never the decision: the
+The shared owner directory (4096 slots by default; set by
+[`media_owner_directory_limit`](configuration.md#media_owner_directory_limit-count))
+is bookkeeping about that owner and never the decision: the
 slot, its pid, the generation being served, the frame and source counts, the
 state, and a heartbeat the tick refreshes.  A read on another worker answers
 with those published figures, and a record whose owner has stopped heartbeating
