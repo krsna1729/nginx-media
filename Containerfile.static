@@ -29,6 +29,7 @@ WORKDIR /src
 COPY config /src/config
 COPY src /src/src
 COPY scripts/build-nginx.sh /src/scripts/build-nginx.sh
+COPY scripts/record-compiler.py /src/scripts/record-compiler.py
 
 # NGINX_VERSION comes from the build context so a release pins it the same
 # way the libraries are pinned.

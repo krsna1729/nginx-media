@@ -121,6 +121,13 @@ distribution's security update, so a libsrt or OpenSSL advisory means a new
 artifact rather than a new system package.  That is why it is an *additional*
 release asset, not a replacement for the dynamic build.
 
+The Debian container and the Alpine static artifact require OpenSSL 3.5 or
+newer. With OpenSSL's default TLS settings, HTTPS pulls and pushes offer the
+hybrid `X25519MLKEM768` key exchange in TLS 1.3. The peer must support it to
+negotiate it; classical fallback remains available. This changes key
+exchange, not certificate authentication or the requirements for kernel TLS
+record offload.
+
 The release workflow ships both from the same tag: the dynamic binary against
 the pinned Haivision/srt, and `nginx-<version>-linux-x86_64-static.tar.gz`
 beside it, with the release notes naming the library versions and commits and

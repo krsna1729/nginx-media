@@ -1031,7 +1031,7 @@ ngx_media_srt_crypto_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 
     crypto->passphrase = value[at];
     crypto->mode = NGX_MEDIA_SRT_CRYPTO_CTR;
-    crypto->pbkeylen = 0;
+    crypto->pbkeylen = 32;
     crypto->enforced = 1;
     crypto->set = 1;
 

@@ -1179,10 +1179,9 @@ claims here:
 /opt/robotweax/share/doc/robotweax_srt/docs/limitations.md
 ```
 
-The cross-library encryption caveat remains: pin `SRTO_PBKEYLEN` explicitly
-on both sides when a Haivision peer and a Robotweax peer share a passphrase.
-The interoperable configuration used by qualification is key length 16; see
-`configuration.md`.
+For encrypted SRT between Haivision and robotweax, set the same key length
+explicitly on both peers. nginx-media defaults to 32 bytes; see the
+[SRT encryption configuration](configuration.md#media_srt_crypto-passphrase-ctrgcm-0162432-onoff).
 
 ## What is bounded, and by what
 

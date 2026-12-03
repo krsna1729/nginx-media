@@ -2,17 +2,23 @@
 #
 # SRT encryption (goal doc 11, phase 11).
 #
-# Three cases, all against the real library:
+# Four cases, all against the real library:
 #
 #   1. publisher and listener agree on the passphrase  -> media flows
 #   2. they disagree                                   -> the publisher is
 #      rejected, nothing is registered, nothing is served
 #   3. AES-GCM is requested                            -> the listener refuses
-#      with the reason, instead of silently falling back to AES-CTR
+#      with the reason, or accepts and rejects an AES-CTR caller instead of
+#      silently falling back to it
+#   4. global and per-stream passphrases resolve independently
 #
-# Case 3 is library dependent: Haivision/srt 1.5.6 as packaged here is built
+# Case 3 is library dependent: Haivision/srt as packaged here is built
 # without the AEAD API preview, so it has no AES-GCM.  The test asserts the
-# honest outcome either way: it must either work or say why it cannot.
+# honest outcome either way.  ffmpeg cannot request GCM, so an AEAD library
+# is checked by the rejection of its auto (AES-CTR) caller.
+#
+# Case 1 leaves the caller's key length unset against the default listener
+# (32); case 4 sets pbkeylen=32 explicitly, as the docs recommend.
 
 set -uo pipefail
 
@@ -123,7 +129,7 @@ stop_nginx() {
 }
 
 publish() {
-    # $1: passphrase, $2: log file, $3: seconds
+    # $1: passphrase, $2: log file, $3: seconds, $4: extra URL query
     local key
 
     key="$(media_test_ingest_key "$API" live crypto encoder-a srt 100)" \
@@ -134,7 +140,7 @@ publish() {
         -c:v libx264 -preset ultrafast -g 25 -pix_fmt yuv420p \
         -c:a aac -b:a 96k \
         -t "$3" -f mpegts \
-        "srt://127.0.0.1:$PORT?mode=caller&passphrase=$1&streamid=$key" \
+        "srt://127.0.0.1:$PORT?mode=caller&passphrase=$1${4:-}&streamid=$key" \
         >"$2" 2>&1
 }
 
@@ -262,13 +268,14 @@ if grep -q 'srt listener ready' "$RUN/logs/error.log"; then
     PUB=$!
     wait "$PUB" 2>/dev/null
 
+    # ffmpeg's caller is auto, which negotiates AES-CTR; a GCM listener must
+    # reject it rather than carry the stream without integrity protection.
     if grep -q 'srt source open' "$RUN/logs/error.log"; then
-        echo "   aes-gcm ingest ok"
-
-    else
-        echo "FAIL: gcm listener accepted the socket but carried no media"
+        echo "FAIL: gcm listener accepted an AES-CTR caller"
         exit 1
     fi
+
+    echo "   aes-gcm listener rejected the AES-CTR caller"
 
 else
     if ! grep -q 'AES-GCM is not available' "$RUN/logs/error.log"; then
@@ -310,7 +317,7 @@ events { worker_connections 256; }
 
 media_hls $RUN/b/hls;
 media_ingest_secret $RUN/b/ingest.secret;
-media_srt_crypto "$STREAM";
+media_srt_crypto "$STREAM" ctr 32;
 media_srt_listen 127.0.0.1:$OUT;
 
 http {
@@ -369,7 +376,7 @@ done
 
 API="$API_A"
 PORT=$IN
-publish "$GLOBAL" "$RUN/case4.log" 8 &
+publish "$GLOBAL" "$RUN/case4.log" 8 "&pbkeylen=32" &
 PUB=$!
 wait "$PUB" 2>/dev/null
 sleep 2

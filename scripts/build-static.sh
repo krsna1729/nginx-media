@@ -39,6 +39,18 @@ trap '"${docker_cmd[@]}" rm -f "$id" >/dev/null 2>&1 || true' EXIT
 sudo -n chown "$(id -u):$(id -g)" "$out/nginx" 2>/dev/null || true
 chmod +x "$out/nginx"
 
+# Alpine provides static OpenSSL. Check the version compiled into the
+# artifact, not the version of an openssl CLI on the build host.
+nginx_build="$("$out/nginx" -V 2>&1)"
+if ! awk '/^built with OpenSSL / {
+    split($4, v, ".");
+    supported = (v[1] + 0 > 3 || (v[1] + 0 == 3 && v[2] + 0 >= 5));
+} END { exit !supported }' <<<"$nginx_build"; then
+    echo "Static nginx requires OpenSSL 3.5 or newer:" >&2
+    printf '%s\n' "$nginx_build" >&2
+    exit 1
+fi
+
 echo
 echo "== $out/nginx"
 ls -l "$out/nginx" | awk '{ printf "   %s bytes\n", $5 }'
@@ -54,5 +66,5 @@ if command -v readelf >/dev/null; then
         exit 1
     fi
 fi
-"$out/nginx" -V 2>&1 | sed -n '1,2p' | sed 's/^/   /'
+printf '%s\n' "$nginx_build" | sed -n '1,3s/^/   /p'
 echo "   libsrt: $SRT_REF (Haivision/srt, static)"
