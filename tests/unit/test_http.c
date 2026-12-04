@@ -80,6 +80,7 @@ typedef struct {
     unsigned fragment;
     unsigned dribble;
     unsigned stall;
+    unsigned close_after;   /* one response per connection, no Connection: close */
     unsigned response_delay_ms;
     atomic_uint stop;
     atomic_uint accepted;
@@ -210,7 +211,8 @@ origin_thread(void *data)
                 }
             }
             response++;
-        } while (response < o->nresponses && !atomic_load(&o->stop));
+        } while (response < o->nresponses && !atomic_load(&o->stop)
+                 && !o->close_after);
         if (ssl != NULL) {
             (void) SSL_shutdown(ssl);
             SSL_free(ssl);
@@ -340,7 +342,74 @@ framing_cases(SSL_CTX *tls, const ngx_str_t *ca)
             TEST_ASSERT_EQ_U64(len, 0);
         }
         TEST_ASSERT_EQ_INT(buf[cases[i].cap], 0xa5);
-        TEST_ASSERT_EQ_INT(c.fd, -1);
+        if (cases[i].body == NULL) {
+            TEST_ASSERT_EQ_INT(c.fd, -1);
+        }
+        ngx_media_http_conn_close(&c);
+        origin_stop(&o);
+    }
+}
+
+/* Pulls fetch the playlist and its segments on one kept connection, and an
+ * origin that closed it between polls costs one reconnect, not a failure. */
+static void
+keepalive_get_cases(SSL_CTX *tls, const ngx_str_t *ca)
+{
+    static const char *first = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none";
+    static const char *second = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\ntwo";
+    unsigned stale;
+    char url[128];
+    u_char buf[16];
+    size_t len;
+    ngx_str_t endpoint;
+    ngx_media_http_conn_t c;
+
+    TEST_CASE(tls != NULL ? "TLS GET reuses its connection" : "HTTP GET reuses its connection");
+    for (stale = 0; stale < 2; stale++) {
+        origin_t o = { .nresponses = 2, .responses = { NULL, second },
+                       .response_sizes = { 0, strlen(second) },
+                       .fragment = 3, .close_after = stale };
+        origin_start(&o, tls, first, strlen(first));
+        endpoint = origin_url(&o, url, sizeof(url), tls != NULL, "localhost");
+        ngx_media_http_conn_init(&c);
+        c.timeout_ms = 2000;
+        TEST_ASSERT_EQ_INT(ngx_media_http_get(&c, &endpoint, ca, buf, sizeof(buf),
+                                              &len, NULL), NGX_OK);
+        TEST_ASSERT(len == 3 && strcmp((char *) buf, "one") == 0);
+        TEST_ASSERT(c.fd >= 0);
+        if (stale) {
+            /* let the origin's close reach this side before the reuse */
+            usleep(50000);
+        }
+        TEST_ASSERT_EQ_INT(ngx_media_http_get(&c, &endpoint, ca, buf, sizeof(buf),
+                                              &len, NULL), NGX_OK);
+        TEST_ASSERT(len == 3 && strcmp((char *) buf, "two") == 0);
+        TEST_ASSERT_EQ_U64(c.connects, stale ? 2 : 1);
+        TEST_ASSERT_EQ_U64(c.requests, 2);
+        ngx_media_http_conn_close(&c);
+        origin_stop(&o);
+        TEST_ASSERT_EQ_U64(atomic_load(&o.accepted), stale ? 2 : 1);
+        TEST_ASSERT_EQ_U64(atomic_load(&o.requests), 2);
+    }
+    if (tls == NULL) {
+        /* a reuse key too long for c->key still fetches, unkept */
+        static char long_ca[700];
+        ngx_str_t lca = { sizeof(long_ca) - 1, (u_char *) long_ca };
+        origin_t o = { .nresponses = 2, .responses = { NULL, second },
+                       .response_sizes = { 0, strlen(second) }, .fragment = 3 };
+
+        memset(long_ca, 'c', sizeof(long_ca) - 1);
+        origin_start(&o, NULL, first, strlen(first));
+        endpoint = origin_url(&o, url, sizeof(url), 0, "localhost");
+        ngx_media_http_conn_init(&c);
+        c.timeout_ms = 2000;
+        TEST_ASSERT_EQ_INT(ngx_media_http_get(&c, &endpoint, &lca, buf, sizeof(buf),
+                                              &len, NULL), NGX_OK);
+        TEST_ASSERT_EQ_INT(ngx_media_http_get(&c, &endpoint, &lca, buf, sizeof(buf),
+                                              &len, NULL), NGX_OK);
+        TEST_ASSERT(len == 3 && strcmp((char *) buf, "two") == 0);
+        TEST_ASSERT_EQ_U64(c.connects, 2);
+        ngx_media_http_conn_close(&c);
         origin_stop(&o);
     }
 }
@@ -697,6 +766,7 @@ connect_address_fallback(void)
                                          &length, NULL), NGX_OK);
     TEST_ASSERT_EQ_U64(length, 2);
     TEST_ASSERT(memcmp(body, "ok", 2) == 0);
+    ngx_media_http_conn_close(&conn);
     atomic_store(&dns.stop, 1);
     (void) pthread_join(dns.thread, NULL);
     dns_port = 0;
@@ -928,6 +998,7 @@ input_boundaries(void)
             TEST_ASSERT_EQ_U64(len, 3);
             TEST_ASSERT(memcmp(buf, "a\0b", 3) == 0);
             TEST_ASSERT_EQ_INT(buf[3], 0);
+            ngx_media_http_conn_close(&c);
         } else {
             TEST_ASSERT_EQ_U64(len, 0);
         }
@@ -976,12 +1047,14 @@ main(void)
 
     (void) signal(SIGPIPE, SIG_IGN);
     framing_cases(NULL, NULL);
+    keepalive_get_cases(NULL, NULL);
     upload_cases(NULL, NULL);
     deadline_and_cancel(NULL, NULL);
     input_boundaries();
     tls = certificate(certpath);
     ca = (ngx_str_t) { .len = strlen(certpath), .data = (u_char *) certpath };
     framing_cases(tls, &ca);
+    keepalive_get_cases(tls, &ca);
     upload_cases(tls, &ca);
     deadline_and_cancel(tls, &ca);
     TEST_CASE("TLS: trusted certificate for wrong host is rejected");
@@ -1008,6 +1081,7 @@ main(void)
                                              &len, NULL), NGX_OK);
         TEST_ASSERT_EQ_U64(len, 2);
         TEST_ASSERT(memcmp(buf, "ok", 2) == 0);
+        ngx_media_http_conn_close(&c);
         origin_stop(&o);
     }
     SSL_CTX_free(tls);

@@ -59,9 +59,12 @@ void ngx_media_http_conn_cancel(ngx_media_http_conn_t *c);
 /*
  * GET a complete 2xx body into buf, including space for its NUL terminator.
  * Header/chunk framing is decoded separately and does not consume body space.
- * On malformed framing, premature EOF, cap exhaustion, deadline or cancellation,
- * returns NGX_ERROR with *len == 0; NGX_DECLINED means unsupported scheme.
- * GET closes the connection on every exit.
+ * Uses c's connection when it is still open to the same endpoint, else a new
+ * one; a stale kept connection is replaced once.  Any non-2xx status,
+ * malformed framing, premature EOF, cap exhaustion, deadline or cancellation
+ * returns NGX_ERROR with *len == 0 and the connection closed; NGX_DECLINED
+ * means unsupported scheme.  A 2xx response that allows it keeps the
+ * connection for the next request.
  */
 ngx_int_t ngx_media_http_get(ngx_media_http_conn_t *c, const ngx_str_t *url,
     const ngx_str_t *ca_file, u_char *buf, size_t cap, size_t *len,

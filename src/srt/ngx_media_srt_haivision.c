@@ -277,11 +277,12 @@ ngx_media_srt_haivision_apply_crypto(SRTSOCKET sock,
 
     if (params->cryptomode == NGX_MEDIA_SRT_CRYPTO_GCM) {
         /*
-         * SRT_CM_AES_GCM.  The constant is not in the public header, so the
-         * value is spelled out here; a build whose library disagrees reports
-         * SRT_KM_S_BADCRYPTOMODE on the session rather than failing silently.
+         * SRT_CM_AES_GCM: SRTO_CRYPTOMODE takes 0 auto, 1 AES-CTR,
+         * 2 AES-GCM.  The constant is not in the public header, so the
+         * value is spelled out here; a peer that does not request GCM is
+         * rejected at the handshake rather than downgraded to AES-CTR.
          */
-        mode = 1;
+        mode = 2;
 
         if (srt_setsockopt(sock, 0, NGX_MEDIA_SRT_OPT_CRYPTOMODE, &mode,
                            sizeof(mode)) == SRT_ERROR)

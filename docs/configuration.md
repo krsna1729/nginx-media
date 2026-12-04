@@ -382,15 +382,17 @@ to the destination.
 ### `media_srt_crypto <passphrase> [ctr|gcm] [0|16|24|32] [on|off];`
 
 Enables SRT encryption.  The passphrase must be 10..79 characters (the library's
-requirement, enforced at configuration time rather than at handshake time), the
-mode defaults to `ctr`, the key length defaults to the library's own (AES-128
-for Haivision/srt), and enforcement defaults to `on`, which rejects peers whose
-secret does not match.  This directive sets the listener's passphrase and the
-default for every destination.
+requirement, enforced at configuration time rather than at handshake time).
+The mode defaults to `ctr`, the key length defaults to `32` bytes (AES-256),
+and enforcement defaults to `on`, which rejects peers whose secret does not
+match. Set `0` explicitly to use the library's key length. This directive sets
+the listener's passphrase and the default for every destination.
 
 AES-GCM requires a library built with the AEAD API preview.  Haivision/srt as
 packaged by most distributions is not, so `gcm` is refused at startup with that
-reason in the log instead of silently falling back to AES-CTR.
+reason in the log instead of silently falling back to AES-CTR.  A `gcm`
+listener accepts only callers that request AES-GCM (`SRTO_CRYPTOMODE=2`); a
+caller left on auto negotiates AES-CTR and is rejected.
 
 ### `media_srt_crypto_stream <application/stream> <passphrase> [...];`
 
@@ -667,18 +669,18 @@ libsrt pkg-config compatibility passes `make srt-ingest-nginx` and
 talking to a robotweax listener across the wire.  Nothing in this module knows
 which of the two it is running on.
 
-**One caveat the qualification found**: their default key lengths differ.  A
-robotweax listener configured with `media_srt_crypto <passphrase>` and an
-Haivision caller using a bare `passphrase=` fail the handshake with
-`ERROR:BADSECRET` — the correct secret, rejected.  Pinning the key length on
-both sides fixes it, and 16 is the interoperable choice:
+The libraries choose different key lengths when left to their own defaults.
+Set `pbkeylen=32` on the peer to match nginx-media's default. For an older peer
+that requires a different key length, configure the same length on both sides.
 
 ```nginx
-media_srt_crypto "correct-horse-battery" ctr 16 on;
+media_srt_crypto "correct-horse-battery" ctr 32 on;
 ```
 ```sh
-ffmpeg ... "srt://host:port?mode=caller&passphrase=correct-horse-battery&pbkeylen=16"
+ffmpeg ... "srt://host:port?mode=caller&passphrase=correct-horse-battery&pbkeylen=32"
 ```
 
-With that, encrypted interop works.  If encryption is in play across
-implementations, always set the key length explicitly.
+Use `gcm` in place of `ctr` for AES-256-GCM when both peers support it and the
+peer requests GCM explicitly. The
+key length alone does not select GCM. SRT passphrase encryption does not use
+TLS or ML-KEM.

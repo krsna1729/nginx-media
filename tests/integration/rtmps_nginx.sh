@@ -189,6 +189,23 @@ fi
 
 echo "   refused (no publisher registered for the plain connection)"
 
+# The listener allows TLS 1.3, so with OpenSSL 3.5 on both ends a client that
+# offers only the hybrid group must get it.
+if media_test_openssl_pq "$(media_test_nginx_openssl "$NGINX")" \
+    && media_test_openssl_pq "$(openssl version | awk '{print $2}')"
+then
+    echo "== rtmps negotiates hybrid ML-KEM over TLS 1.3"
+    HANDSHAKE="$(timeout 10 openssl s_client -connect "127.0.0.1:$RTMP_PORT" \
+        -tls1_3 -groups X25519MLKEM768 -CAfile "$RUN/cert.pem" \
+        </dev/null 2>&1)"
+    printf '%s' "$HANDSHAKE" | grep -q 'TLSv1.3' \
+        && printf '%s' "$HANDSHAKE" | grep -q 'X25519MLKEM768' \
+        || { printf '%s\n' "$HANDSHAKE" | tail -20 >&2
+             echo "rtmps did not negotiate X25519MLKEM768 over TLS 1.3" >&2
+             exit 1; }
+    echo "   negotiated X25519MLKEM768"
+fi
+
 trap - EXIT
 cleanup
 

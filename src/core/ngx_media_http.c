@@ -360,6 +360,27 @@ ngx_media_http_connect(ngx_media_http_operation_t *op, const ngx_str_t *host,
     return op->conn->fd < 0 ? NGX_ERROR : NGX_OK;
 }
 
+static ngx_uint_t ngx_media_http_ktls_active(void *ssl);
+
+/*
+ * OpenSSL 3.0/3.1 headers lack SSL_get0_group_name().  A binary built against
+ * them still runs on a 3.5+ libssl, where the hybrid groups have no NID and
+ * OBJ_nid2sn() would return NULL; SSL_group_to_name() resolves them.
+ */
+static const char *
+ngx_media_http_tls_group(SSL *ssl)
+{
+    const char  *name;
+
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L
+    name = SSL_get0_group_name(ssl);
+#else
+    name = SSL_group_to_name(ssl, SSL_get_negotiated_group(ssl));
+#endif
+
+    return name != NULL ? name : "none";
+}
+
 static ngx_int_t
 ngx_media_http_tls_start(ngx_media_http_operation_t *op, const ngx_str_t *host,
     const ngx_str_t *ca_file, ngx_log_t *log)
@@ -425,6 +446,15 @@ ngx_media_http_tls_start(ngx_media_http_operation_t *op, const ngx_str_t *host,
         errno = 0;
         rc = SSL_connect(ssl);
         if (rc == 1) {
+            /*
+             * The group shows whether the key exchange was hybrid ML-KEM; the
+             * kTLS state shows whether the record layer moved to the kernel.
+             * They are independent, so both are reported.
+             */
+            NGX_MEDIA_HTTP_LOG(NGX_LOG_INFO, log,
+                "media: TLS connected %s group=%s ktls_send=%s",
+                SSL_get_version(ssl), ngx_media_http_tls_group(ssl),
+                ngx_media_http_ktls_active(ssl) ? "on" : "off");
             return NGX_OK;
         }
         err = SSL_get_error(ssl, rc);
@@ -977,6 +1007,34 @@ complete:
     return status;
 }
 
+/*
+ * A kept connection is reused only for the same scheme, endpoint and CA.  A
+ * key that does not fit is left empty, which never matches: that request
+ * gets a connection of its own instead of failing.
+ */
+static void
+ngx_media_http_key(u_char *key, size_t size, ngx_uint_t tls,
+    const ngx_str_t *host, ngx_int_t port, const ngx_str_t *ca_file)
+{
+    int  n;
+
+    n = snprintf((char *) key, size, "%u|%.*s|%d|%.*s",
+                 (unsigned) tls, (int) host->len, host->data, (int) port,
+                 ca_file != NULL ? (int) ca_file->len : 0,
+                 ca_file != NULL && ca_file->data != NULL ? ca_file->data
+                                                         : (u_char *) "");
+    if (n < 0 || (size_t) n >= size) {
+        key[0] = '\0';
+    }
+}
+
+static ngx_uint_t
+ngx_media_http_reusable(ngx_media_http_conn_t *c, const u_char *key)
+{
+    return key[0] != '\0' && c->fd >= 0
+           && strcmp((char *) c->key, (char *) key) == 0;
+}
+
 ngx_int_t
 ngx_media_http_get(ngx_media_http_conn_t *c, const ngx_str_t *url,
     const ngx_str_t *ca_file, u_char *buf, size_t cap, size_t *len,
@@ -985,9 +1043,10 @@ ngx_media_http_get(ngx_media_http_conn_t *c, const ngx_str_t *url,
     ngx_media_http_operation_t op;
     ngx_str_t host, target;
     ngx_int_t port, rc;
-    ngx_uint_t tls, reusable, received;
+    ngx_uint_t tls, attempt, reused, reusable, received;
     char header[1024];
     int n;
+    u_char key[sizeof(c->key)];
     size_t have = 0;
 
     *len = 0;
@@ -995,33 +1054,62 @@ ngx_media_http_get(ngx_media_http_conn_t *c, const ngx_str_t *url,
         return NGX_ERROR;
     }
     buf[0] = '\0';
-    ngx_media_http_conn_close(c);
     rc = ngx_media_http_split(url, &host, &port, &target, &tls);
     if (rc != NGX_OK || ngx_media_http_begin(&op, c) != NGX_OK) {
         return rc != NGX_OK ? rc : NGX_ERROR;
     }
     n = snprintf(header, sizeof(header),
                  "GET %.*s HTTP/1.1\r\nHost: %s%.*s%s:%d\r\n"
-                 "Connection: close\r\n\r\n", (int) target.len, target.data,
+                 "Connection: keep-alive\r\n\r\n", (int) target.len, target.data,
                  memchr(host.data, ':', host.len) ? "[" : "",
                  (int) host.len, host.data,
                  memchr(host.data, ':', host.len) ? "]" : "", (int) port);
-    if (n < 0 || (size_t) n >= sizeof(header)
-        || ngx_media_http_open(&op, &host, port, tls, ca_file, log) != NGX_OK
-        || ngx_media_http_write_all(&op, (u_char *) header, (size_t) n) != NGX_OK)
-    {
-        ngx_media_http_conn_close(c);
+    if (n < 0 || (size_t) n >= sizeof(header)) {
         return NGX_ERROR;
     }
-    rc = ngx_media_http_response(&op, buf, cap - 1, &have, &reusable, &received);
-    ngx_media_http_conn_close(c);
-    if (rc < 200 || rc >= 300) {
-        buf[0] = '\0';
-        return NGX_ERROR;
+    ngx_media_http_key(key, sizeof(key), tls, &host, port, ca_file);
+    /* GET is idempotent, so a kept connection the origin already closed is
+     * retried once on a new one, as long as no reply byte arrived. */
+    for (attempt = 0; attempt < 2; attempt++) {
+        reused = ngx_media_http_reusable(c, key);
+        if (!reused) {
+            ngx_media_http_conn_close(c);
+            if (ngx_media_http_open(&op, &host, port, tls, ca_file, log) != NGX_OK) {
+                return NGX_ERROR;
+            }
+            memcpy(c->key, key, (size_t) strlen((char *) key) + 1);
+            c->connects++;
+        }
+        if (ngx_media_http_write_all(&op, (u_char *) header, (size_t) n) != NGX_OK) {
+            ngx_media_http_conn_close(c);
+            if (reused && ngx_media_http_remaining(&op) >= 0) {
+                continue;
+            }
+            return NGX_ERROR;
+        }
+        rc = ngx_media_http_response(&op, buf, cap - 1, &have, &reusable,
+                                     &received);
+        if (rc == NGX_ERROR) {
+            ngx_media_http_conn_close(c);
+            buf[0] = '\0';
+            if (reused && !received && ngx_media_http_remaining(&op) >= 0) {
+                continue;
+            }
+            return NGX_ERROR;
+        }
+        c->requests++;
+        if (!reusable || rc < 200 || rc >= 300) {
+            ngx_media_http_conn_close(c);
+        }
+        if (rc < 200 || rc >= 300) {
+            buf[0] = '\0';
+            return NGX_ERROR;
+        }
+        buf[have] = '\0';
+        *len = have;
+        return NGX_OK;
     }
-    buf[have] = '\0';
-    *len = have;
-    return NGX_OK;
+    return NGX_ERROR;
 }
 
 static ngx_int_t
@@ -1121,14 +1209,7 @@ ngx_media_http_send(ngx_media_http_conn_t *c, const ngx_str_t *url,
         strcat((char *) full, "/");
     }
     strcat((char *) full, (const char *) name);
-    n = snprintf((char *) key, sizeof(key), "%u|%.*s|%d|%.*s",
-                 (unsigned) tls, (int) host.len, host.data, (int) port,
-                 ca_file != NULL ? (int) ca_file->len : 0,
-                 ca_file != NULL && ca_file->data != NULL ? ca_file->data
-                                                         : (u_char *) "");
-    if (n < 0 || (size_t) n >= sizeof(key)) {
-        return NGX_ERROR;
-    }
+    ngx_media_http_key(key, sizeof(key), tls, &host, port, ca_file);
     n = snprintf(header, sizeof(header),
                  "%s %s HTTP/1.1\r\nHost: %s%.*s%s:%d\r\n"
                  "User-Agent: nginx-media\r\nContent-Length: %lld\r\n"
@@ -1142,7 +1223,7 @@ ngx_media_http_send(ngx_media_http_conn_t *c, const ngx_str_t *url,
         return NGX_ERROR;
     }
     for (attempt = 0; attempt < 2; attempt++) {
-        reused = c->fd >= 0 && strcmp((char *) c->key, (char *) key) == 0;
+        reused = ngx_media_http_reusable(c, key);
         if (!reused) {
             ngx_media_http_conn_close(c);
             if (ngx_media_http_open(&op, &host, port, tls, ca_file, log) != NGX_OK) {

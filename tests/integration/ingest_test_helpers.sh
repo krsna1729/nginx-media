@@ -48,3 +48,19 @@ media_test_rtmp_publisher_url() { # <api> <scheme> <host> <port> <application> <
         rtmp "$priority")" || return
     printf '%s://%s:%s/%s/%s' "$scheme" "$host" "$port" "$application" "$key"
 }
+
+# OpenSSL 3.5 is the first release with hybrid ML-KEM TLS groups
+# (X25519MLKEM768), and its default key exchange offers them.
+media_test_openssl_pq() { # <X.Y.Z>
+    local IFS=.
+    set -- $1
+    [ "${1:-0}" -gt 3 ] || { [ "${1:-0}" -eq 3 ] && [ "${2:-0}" -ge 5 ]; }
+}
+
+# The OpenSSL an nginx binary runs with, which for a dynamic build is the
+# host's library rather than the one it was built against.
+media_test_nginx_openssl() { # <nginx>
+    "$1" -V 2>&1 | sed -n \
+        -e 's/.*running with OpenSSL \([0-9.]*\).*/\1/p' -e t \
+        -e 's/^built with OpenSSL \([0-9.]*\).*/\1/p' | head -1
+}

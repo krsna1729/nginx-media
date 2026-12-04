@@ -76,6 +76,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential pkg-config ca-certificates curl python3 \
         libpcre2-dev zlib1g-dev libssl-dev libc-ares-dev libsrt-openssl-dev \
+    && { pkg-config --atleast-version=3.5.0 openssl \
+         || { echo "OpenSSL >= 3.5 required for hybrid ML-KEM TLS" >&2; exit 1; }; } \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -187,6 +189,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ffmpeg libpcre2-8-0 zlib1g libssl3t64 libcares2 libsrt1.5-openssl \
         ca-certificates curl gettext-base \
+    && { dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge 3.5.0 \
+         || { echo "libssl3t64 >= 3.5 required for hybrid ML-KEM TLS" >&2; exit 1; }; } \
     && rm -rf /var/lib/apt/lists/*
 # The installed prefix from the build stage: the binary, and the compiled-in
 # paths nginx resolves at run time.  Without it the image builds and exits on
