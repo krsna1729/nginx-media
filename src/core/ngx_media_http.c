@@ -362,18 +362,23 @@ ngx_media_http_connect(ngx_media_http_operation_t *op, const ngx_str_t *host,
 
 static ngx_uint_t ngx_media_http_ktls_active(void *ssl);
 
+/*
+ * OpenSSL 3.0/3.1 headers lack SSL_get0_group_name().  A binary built against
+ * them still runs on a 3.5+ libssl, where the hybrid groups have no NID and
+ * OBJ_nid2sn() would return NULL; SSL_group_to_name() resolves them.
+ */
 static const char *
 ngx_media_http_tls_group(SSL *ssl)
 {
+    const char  *name;
+
 #if OPENSSL_VERSION_NUMBER >= 0x30200000L
-    const char  *name = SSL_get0_group_name(ssl);
+    name = SSL_get0_group_name(ssl);
+#else
+    name = SSL_group_to_name(ssl, SSL_get_negotiated_group(ssl));
+#endif
 
     return name != NULL ? name : "none";
-#else
-    int  nid = SSL_get_negotiated_group(ssl);
-
-    return nid != NID_undef ? OBJ_nid2sn(nid) : "none";
-#endif
 }
 
 static ngx_int_t
