@@ -391,6 +391,27 @@ keepalive_get_cases(SSL_CTX *tls, const ngx_str_t *ca)
         TEST_ASSERT_EQ_U64(atomic_load(&o.accepted), stale ? 2 : 1);
         TEST_ASSERT_EQ_U64(atomic_load(&o.requests), 2);
     }
+    if (tls == NULL) {
+        /* a reuse key too long for c->key still fetches, unkept */
+        static char long_ca[700];
+        ngx_str_t lca = { sizeof(long_ca) - 1, (u_char *) long_ca };
+        origin_t o = { .nresponses = 2, .responses = { NULL, second },
+                       .response_sizes = { 0, strlen(second) }, .fragment = 3 };
+
+        memset(long_ca, 'c', sizeof(long_ca) - 1);
+        origin_start(&o, NULL, first, strlen(first));
+        endpoint = origin_url(&o, url, sizeof(url), 0, "localhost");
+        ngx_media_http_conn_init(&c);
+        c.timeout_ms = 2000;
+        TEST_ASSERT_EQ_INT(ngx_media_http_get(&c, &endpoint, &lca, buf, sizeof(buf),
+                                              &len, NULL), NGX_OK);
+        TEST_ASSERT_EQ_INT(ngx_media_http_get(&c, &endpoint, &lca, buf, sizeof(buf),
+                                              &len, NULL), NGX_OK);
+        TEST_ASSERT(len == 3 && strcmp((char *) buf, "two") == 0);
+        TEST_ASSERT_EQ_U64(c.connects, 2);
+        ngx_media_http_conn_close(&c);
+        origin_stop(&o);
+    }
 }
 
 static SSL_CTX *
@@ -745,6 +766,7 @@ connect_address_fallback(void)
                                          &length, NULL), NGX_OK);
     TEST_ASSERT_EQ_U64(length, 2);
     TEST_ASSERT(memcmp(body, "ok", 2) == 0);
+    ngx_media_http_conn_close(&conn);
     atomic_store(&dns.stop, 1);
     (void) pthread_join(dns.thread, NULL);
     dns_port = 0;
@@ -976,6 +998,7 @@ input_boundaries(void)
             TEST_ASSERT_EQ_U64(len, 3);
             TEST_ASSERT(memcmp(buf, "a\0b", 3) == 0);
             TEST_ASSERT_EQ_INT(buf[3], 0);
+            ngx_media_http_conn_close(&c);
         } else {
             TEST_ASSERT_EQ_U64(len, 0);
         }

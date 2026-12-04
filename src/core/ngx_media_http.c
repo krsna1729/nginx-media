@@ -1007,8 +1007,12 @@ complete:
     return status;
 }
 
-/* A kept connection is reused only for the same scheme, endpoint and CA. */
-static ngx_int_t
+/*
+ * A kept connection is reused only for the same scheme, endpoint and CA.  A
+ * key that does not fit is left empty, which never matches: that request
+ * gets a connection of its own instead of failing.
+ */
+static void
 ngx_media_http_key(u_char *key, size_t size, ngx_uint_t tls,
     const ngx_str_t *host, ngx_int_t port, const ngx_str_t *ca_file)
 {
@@ -1019,7 +1023,16 @@ ngx_media_http_key(u_char *key, size_t size, ngx_uint_t tls,
                  ca_file != NULL ? (int) ca_file->len : 0,
                  ca_file != NULL && ca_file->data != NULL ? ca_file->data
                                                          : (u_char *) "");
-    return (n < 0 || (size_t) n >= size) ? NGX_ERROR : NGX_OK;
+    if (n < 0 || (size_t) n >= size) {
+        key[0] = '\0';
+    }
+}
+
+static ngx_uint_t
+ngx_media_http_reusable(ngx_media_http_conn_t *c, const u_char *key)
+{
+    return key[0] != '\0' && c->fd >= 0
+           && strcmp((char *) c->key, (char *) key) == 0;
 }
 
 ngx_int_t
@@ -1051,16 +1064,14 @@ ngx_media_http_get(ngx_media_http_conn_t *c, const ngx_str_t *url,
                  memchr(host.data, ':', host.len) ? "[" : "",
                  (int) host.len, host.data,
                  memchr(host.data, ':', host.len) ? "]" : "", (int) port);
-    if (n < 0 || (size_t) n >= sizeof(header)
-        || ngx_media_http_key(key, sizeof(key), tls, &host, port, ca_file)
-           != NGX_OK)
-    {
+    if (n < 0 || (size_t) n >= sizeof(header)) {
         return NGX_ERROR;
     }
+    ngx_media_http_key(key, sizeof(key), tls, &host, port, ca_file);
     /* GET is idempotent, so a kept connection the origin already closed is
      * retried once on a new one, as long as no reply byte arrived. */
     for (attempt = 0; attempt < 2; attempt++) {
-        reused = c->fd >= 0 && strcmp((char *) c->key, (char *) key) == 0;
+        reused = ngx_media_http_reusable(c, key);
         if (!reused) {
             ngx_media_http_conn_close(c);
             if (ngx_media_http_open(&op, &host, port, tls, ca_file, log) != NGX_OK) {
@@ -1198,11 +1209,7 @@ ngx_media_http_send(ngx_media_http_conn_t *c, const ngx_str_t *url,
         strcat((char *) full, "/");
     }
     strcat((char *) full, (const char *) name);
-    if (ngx_media_http_key(key, sizeof(key), tls, &host, port, ca_file)
-        != NGX_OK)
-    {
-        return NGX_ERROR;
-    }
+    ngx_media_http_key(key, sizeof(key), tls, &host, port, ca_file);
     n = snprintf(header, sizeof(header),
                  "%s %s HTTP/1.1\r\nHost: %s%.*s%s:%d\r\n"
                  "User-Agent: nginx-media\r\nContent-Length: %lld\r\n"
@@ -1216,7 +1223,7 @@ ngx_media_http_send(ngx_media_http_conn_t *c, const ngx_str_t *url,
         return NGX_ERROR;
     }
     for (attempt = 0; attempt < 2; attempt++) {
-        reused = c->fd >= 0 && strcmp((char *) c->key, (char *) key) == 0;
+        reused = ngx_media_http_reusable(c, key);
         if (!reused) {
             ngx_media_http_conn_close(c);
             if (ngx_media_http_open(&op, &host, port, tls, ca_file, log) != NGX_OK) {
