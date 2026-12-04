@@ -267,6 +267,7 @@ srt-crypto:
 srt-gcm:
 	. scripts/srt-pins.sh && SRT_AEAD=yes scripts/build-pinned-nginx.sh \
 	    haivision-gcm "$$SRT_REPO" "$$SRT_REF" srt-gcm
+	SRT_REQUIRE_GCM=1 \
 	NGINX_BIN=$(CURDIR)/.build/nginx-haivision-gcm/install/sbin/nginx \
 	SRT_LIVE_TRANSMIT=$(CURDIR)/.build/srt-haivision-gcm/bin/srt-live-transmit \
 	    tests/integration/srt_crypto.sh

@@ -16,7 +16,8 @@
 # without the AEAD API preview, so it has no AES-GCM.  The test asserts the
 # honest outcome either way.  ffmpeg cannot request GCM, so an AEAD library
 # needs SRT_LIVE_TRANSMIT from the same AEAD build as the GCM caller;
-# `make srt-gcm` builds both.
+# `make srt-gcm` builds both and sets SRT_REQUIRE_GCM=1, which turns a
+# refused gcm listener into a failure instead of the honest-refusal pass.
 #
 # Case 1 leaves the caller's key length unset against the default listener
 # (32); case 4 sets pbkeylen=32 explicitly, as the docs recommend.
@@ -354,6 +355,12 @@ if grep -q 'srt listener ready' "$RUN/logs/error.log"; then
     echo "   aes-gcm listener rejected the AES-CTR and auto callers"
 
 else
+    if [ "${SRT_REQUIRE_GCM:-0}" = 1 ]; then
+        echo "FAIL: SRT_REQUIRE_GCM is set but the library refused AES-GCM"
+        tail -3 "$RUN/logs/error.log"
+        exit 1
+    fi
+
     if ! grep -q 'AES-GCM is not available' "$RUN/logs/error.log"; then
         echo "FAIL: gcm failed without naming the cause"
         tail -3 "$RUN/logs/error.log"
