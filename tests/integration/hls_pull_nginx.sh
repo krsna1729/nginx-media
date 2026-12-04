@@ -88,6 +88,7 @@ media_ingest_secret $RUN/origin/ingest.secret;
 media_srt_listen 127.0.0.1:$ORIGIN_SRT;
 http {
     access_log off;
+    log_format reqs '\$connection \$connection_requests \$request_uri';
 
     # the origin serves TLS, so the pull source has to speak https and trust
     # a private CA: this is the capability the module must not block on
@@ -97,6 +98,7 @@ http {
         ssl_certificate_key $RUN/key.pem;
         ssl_conf_command Options KTLS;
         $ORIGIN_TLS
+        access_log logs/tls.log reqs;
         location /hls/ { alias $RUN/origin/hls/; }
     }
     server {
@@ -284,6 +286,16 @@ if [ -n "$ORIGIN_TLS" ]; then
              exit 1; }
     echo "   pulled over TLS 1.3 with X25519MLKEM768"
 fi
+
+# The playlist and its segments share one kept connection: many requests,
+# few TLS handshakes.
+CONNS="$(grep -ac 'TLS connected' "$RUN/puller/logs/error.log")"
+MAXREQ="$(awk '$2 > m { m = $2 } END { print m + 0 }' "$RUN/origin/logs/tls.log")"
+[ "$CONNS" -le 2 ] && [ "$MAXREQ" -ge 2 ] \
+    || { echo "the pull did not reuse its connection" \
+              "($CONNS connections, at most $MAXREQ requests on one)" >&2
+         exit 1; }
+echo "   $CONNS TLS connection(s), up to $MAXREQ requests on one"
 
 # Error paths must retain a useful endpoint without publishing query credentials.
 mkdir -p "$RUN/origin/hls/redaction"
