@@ -332,7 +332,13 @@ ngx_media_rtmp_ssl_certificate_cmd(ngx_conf_t *cf, ngx_command_t *cmd,
         return NGX_CONF_OK;
     }
 
-    if (ngx_ssl_create(&mcf->ssl, NGX_SSL_TLSv1_2, NULL) != NGX_OK) {
+    /*
+     * TLS 1.3 is what carries OpenSSL 3.5's default hybrid ML-KEM key
+     * exchange; TLS 1.2 stays for older encoders.
+     */
+    if (ngx_ssl_create(&mcf->ssl, NGX_SSL_TLSv1_2|NGX_SSL_TLSv1_3, NULL)
+        != NGX_OK)
+    {
         return NGX_CONF_ERROR;
     }
 

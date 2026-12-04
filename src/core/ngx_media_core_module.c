@@ -21,6 +21,7 @@
 #include "ngx_media_egress_manager.h"
 #include "ngx_media_key.h"
 
+#include <openssl/crypto.h>
 #include <openssl/rand.h>
 
 static void *ngx_media_core_create_conf(ngx_cycle_t *cycle);
@@ -750,6 +751,22 @@ ngx_media_core_init_module(ngx_cycle_t *cycle)
         {
             return NGX_ERROR;
         }
+    }
+
+    /*
+     * A dynamic build uses the host's libssl, so the build cannot promise
+     * post-quantum TLS: report what this process actually runs with.
+     */
+    if (OpenSSL_version_num() < 0x30500000L) {
+        ngx_log_error(NGX_LOG_WARN, cycle->log, 0,
+                      "media: %s in use; TLS key exchange is not "
+                      "post-quantum (hybrid ML-KEM needs OpenSSL 3.5 or "
+                      "newer)", OpenSSL_version(OPENSSL_VERSION));
+
+    } else {
+        ngx_log_error(NGX_LOG_NOTICE, cycle->log, 0,
+                      "media: %s in use; TLS 1.3 offers hybrid ML-KEM key "
+                      "exchange", OpenSSL_version(OPENSSL_VERSION));
     }
 
     ngx_media_policy_t  *policy;

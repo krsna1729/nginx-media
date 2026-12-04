@@ -251,7 +251,7 @@ test-image:
 	    -t $(TEST_IMAGE) $(DOCKER_CACHE_ARGS) .
 
 test-in-container: test-image
-	$(DOCKER) run --rm $(TEST_IMAGE) make $(TEST_TARGETS)
+	$(DOCKER) run --rm -e REQUIRE_KTLS $(TEST_IMAGE) make $(TEST_TARGETS)
 
 # Run the integration targets shared with the container suite; host-only
 # cases like netns remain explicit.

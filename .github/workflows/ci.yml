@@ -212,7 +212,14 @@ jobs:
       - name: Build the test image
         run: make test-image
 
+      # The container shares the runner's kernel, and an unprivileged
+      # container cannot load the tls module itself.
+      - name: Load the kernel TLS module
+        run: sudo modprobe tls
+
       - name: The integration suite, in the shipped image's environment
+        env:
+          REQUIRE_KTLS: "1"
         run: make test-in-container
 
       - name: Upload logs on failure

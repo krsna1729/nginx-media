@@ -21,6 +21,14 @@ PULL_SRT=24701
 PULL_HTTP=18521
 ORIGIN_API_PORT=18522
 
+# With OpenSSL 3.5 the origin accepts only the hybrid group over TLS 1.3, so
+# the pull below can only succeed with a post-quantum key exchange.
+ORIGIN_TLS=""
+if media_test_openssl_pq "$(media_test_nginx_openssl "$NGINX")"; then
+    ORIGIN_TLS="ssl_protocols TLSv1.3;
+        ssl_ecdh_curve X25519MLKEM768;"
+fi
+
 rm -rf "$RUN"
 mkdir -p "$RUN/origin/conf" "$RUN/origin/logs" "$RUN/origin/hls" \
          "$RUN/puller/conf" "$RUN/puller/logs" "$RUN/puller/hls"
@@ -88,6 +96,7 @@ http {
         ssl_certificate $RUN/cert.pem;
         ssl_certificate_key $RUN/key.pem;
         ssl_conf_command Options KTLS;
+        $ORIGIN_TLS
         location /hls/ { alias $RUN/origin/hls/; }
     }
     server {
@@ -266,6 +275,15 @@ echo "   pulled hls segment: $PROBE"
 
 printf '%s' "$PROBE" | grep -q '^h264' \
     || { echo "the pulled segment does not carry H.264" >&2; exit 1; }
+
+if [ -n "$ORIGIN_TLS" ]; then
+    grep -aq 'TLS connected TLSv1.3 group=X25519MLKEM768' \
+        "$RUN/puller/logs/error.log" \
+        || { echo "the pull did not use hybrid ML-KEM" >&2
+             grep -a 'TLS connected' "$RUN/puller/logs/error.log" | tail -2 >&2
+             exit 1; }
+    echo "   pulled over TLS 1.3 with X25519MLKEM768"
+fi
 
 # Error paths must retain a useful endpoint without publishing query credentials.
 mkdir -p "$RUN/origin/hls/redaction"

@@ -286,8 +286,23 @@ echo "   the https sink received $TLS_RECEIVED files"
          grep -a 'upload\|TLS\|ktls' "$RUN/logs/error.log" | tail -4 >&2
          exit 1; }
 
-grep -a 'upload used kTLS sendfile\|userspace TLS' "$RUN/logs/error.log" \
-    | tail -1
+grep -a 'upload used kTLS sendfile\|userspace TLS\|TLS connected' \
+    "$RUN/logs/error.log" | tail -2
+
+# REQUIRE_KTLS=1 turns the report into an assertion: the upload must use
+# kTLS on a connection whose key exchange was hybrid ML-KEM.  It needs the
+# kernel's tls module loaded, an OpenSSL built with kTLS, and OpenSSL 3.5+
+# on both ends.
+if [ "${REQUIRE_KTLS:-0}" = 1 ]; then
+    grep -aq 'upload used kTLS sendfile' "$RUN/logs/error.log" \
+        || { echo "REQUIRE_KTLS: the upload used userspace TLS" >&2; exit 1; }
+    grep -aq 'TLS connected TLSv1.3 group=X25519MLKEM768 ktls_send=on' \
+        "$RUN/logs/error.log" \
+        || { echo "REQUIRE_KTLS: no kTLS connection with hybrid ML-KEM" >&2
+             grep -a 'TLS connected' "$RUN/logs/error.log" | tail -2 >&2
+             exit 1; }
+    echo "   kTLS on a hybrid ML-KEM connection"
+fi
 
 curl -fsS -X DELETE "$API/streams/live/push/destinations/cdn-tls" >/dev/null
 kill -KILL "$TLS_SINK" 2>/dev/null

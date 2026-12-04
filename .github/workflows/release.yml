@@ -177,6 +177,11 @@ jobs:
               echo "The static artifact is built in an Alpine/musl container with"
               echo "Alpine's static OpenSSL; the dynamic one uses this runner's"
               echo "OpenSSL, which is why its version is not pinned."
+              echo
+              echo "Post-quantum TLS: hybrid ML-KEM key exchange (X25519MLKEM768)"
+              echo "needs OpenSSL 3.5 or newer at run time.  The static artifact"
+              echo "carries it; the dynamic one uses the host's libssl and logs a"
+              echo "warning at startup when that is older than 3.5."
           } > dist/CHANGELOG.md
 
           cat dist/CHANGELOG.md

@@ -360,6 +360,22 @@ ngx_media_http_connect(ngx_media_http_operation_t *op, const ngx_str_t *host,
     return op->conn->fd < 0 ? NGX_ERROR : NGX_OK;
 }
 
+static ngx_uint_t ngx_media_http_ktls_active(void *ssl);
+
+static const char *
+ngx_media_http_tls_group(SSL *ssl)
+{
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L
+    const char  *name = SSL_get0_group_name(ssl);
+
+    return name != NULL ? name : "none";
+#else
+    int  nid = SSL_get_negotiated_group(ssl);
+
+    return nid != NID_undef ? OBJ_nid2sn(nid) : "none";
+#endif
+}
+
 static ngx_int_t
 ngx_media_http_tls_start(ngx_media_http_operation_t *op, const ngx_str_t *host,
     const ngx_str_t *ca_file, ngx_log_t *log)
@@ -425,6 +441,15 @@ ngx_media_http_tls_start(ngx_media_http_operation_t *op, const ngx_str_t *host,
         errno = 0;
         rc = SSL_connect(ssl);
         if (rc == 1) {
+            /*
+             * The group shows whether the key exchange was hybrid ML-KEM; the
+             * kTLS state shows whether the record layer moved to the kernel.
+             * They are independent, so both are reported.
+             */
+            NGX_MEDIA_HTTP_LOG(NGX_LOG_INFO, log,
+                "media: TLS connected %s group=%s ktls_send=%s",
+                SSL_get_version(ssl), ngx_media_http_tls_group(ssl),
+                ngx_media_http_ktls_active(ssl) ? "on" : "off");
             return NGX_OK;
         }
         err = SSL_get_error(ssl, rc);

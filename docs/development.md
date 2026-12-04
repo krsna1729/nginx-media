@@ -122,11 +122,19 @@ artifact rather than a new system package.  That is why it is an *additional*
 release asset, not a replacement for the dynamic build.
 
 The Debian container and the Alpine static artifact require OpenSSL 3.5 or
-newer. With OpenSSL's default TLS settings, HTTPS pulls and pushes offer the
-hybrid `X25519MLKEM768` key exchange in TLS 1.3. The peer must support it to
-negotiate it; classical fallback remains available. This changes key
-exchange, not certificate authentication or the requirements for kernel TLS
-record offload.
+newer. With OpenSSL's default TLS settings, HTTPS pulls and pushes and the
+RTMPS listener (TLS 1.2 and 1.3) offer the hybrid `X25519MLKEM768` key
+exchange in TLS 1.3. The peer must support it to negotiate it; classical
+fallback remains available. This changes key exchange, not certificate
+authentication or the requirements for kernel TLS record offload. A dynamic
+build uses the host's libssl, so nginx logs the OpenSSL it runs with at startup
+and warns when it is older than 3.5. Each outgoing HTTPS connection logs
+`TLS connected <version> group=<group> ktls_send=on|off`.
+
+`hls-pull` and `rtmps` assert the hybrid group when OpenSSL is 3.5 or newer.
+`REQUIRE_KTLS=1 make hls-push` also requires the upload to use kTLS on a
+hybrid connection; load the kernel module first (`sudo modprobe tls`). CI sets
+it for the container suite.
 
 The release workflow ships both from the same tag: the dynamic binary against
 the pinned Haivision/srt, and `nginx-<version>-linux-x86_64-static.tar.gz`
