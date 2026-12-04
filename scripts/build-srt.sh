@@ -12,6 +12,12 @@
 #
 # The ref is a commit, not a tag: a tag can be moved, and the whole point of
 # the pin is that it cannot.
+#
+# SRT_AEAD=yes builds with the AEAD API preview, the only way Haivision/srt
+# 1.5 has AES-GCM (docs/build/build-options.md: ENABLE_AEAD_API_PREVIEW needs
+# USE_ENCLIB openssl-evp or botan).  It is part of what a reused build has to
+# match, so a GCM build and a plain one at the same ref never stand in for
+# each other; give each its own prefix anyway.
 set -euo pipefail
 
 repo="${1:?usage: build-srt.sh <repo> <ref> <prefix> [pkg]}"
@@ -24,7 +30,8 @@ work="${SRT_BUILD_DIR:-$(mktemp -d)}"
 # Version containing the configured ref is not proof of the installed source.
 pc="$prefix/lib/pkgconfig/$pkg.pc"
 metadata="$prefix/lib/$pkg.provenance.json"
-if [ -f "$pc" ] && python3 - "$metadata" "$repo" "$ref" "${SRT_SHARED:-yes}" <<'PY'
+if [ -f "$pc" ] && python3 - "$metadata" "$repo" "$ref" "${SRT_SHARED:-yes}" \
+        "${SRT_AEAD:-no}" <<'PY'
 import hashlib, json, pathlib, sys
 try:
     evidence = json.loads(pathlib.Path(sys.argv[1]).read_text())
@@ -33,6 +40,8 @@ try:
              and evidence["source"]["repository"] == sys.argv[2]
              and evidence["source"]["commit"] == sys.argv[3]
              and evidence["linkage"] == ("static" if sys.argv[4] == "no" else "shared")
+             and (evidence["cmake"].get("ENABLE_AEAD_API_PREVIEW", "OFF").upper()
+                  == "ON") == (sys.argv[5] == "yes")
              and hashlib.sha256(library.read_bytes()).hexdigest()
                  == evidence["artifact"]["sha256"]
              and json.loads(pathlib.Path(str(library) + ".provenance.json").read_text())
@@ -65,6 +74,10 @@ case "$repo" in
     *robotweax*) warnings_off=( -DROBOTWEAX_SRT_WARNINGS_AS_ERRORS=OFF ) ;;
 esac
 
+aead=()
+[ "${SRT_AEAD:-no}" = yes ] \
+    && aead=( -DENABLE_AEAD_API_PREVIEW=ON -DUSE_ENCLIB=openssl-evp )
+
 cmake -S "$work/src" -B "$work/build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
@@ -72,7 +85,8 @@ cmake -S "$work/src" -B "$work/build" -G Ninja \
     -DCMAKE_INSTALL_PREFIX="$prefix" \
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_INSTALL_INCLUDEDIR=include \
-    "${warnings_off[@]+"${warnings_off[@]}"}"
+    "${warnings_off[@]+"${warnings_off[@]}"}" \
+    "${aead[@]+"${aead[@]}"}"
 ninja -C "$work/build" install
 
 # Which library landed, and is it shared?  A pinned build that installed only
@@ -140,7 +154,8 @@ evidence = {
                  "sha256": hashlib.sha256(library.read_bytes()).hexdigest()},
     "compiler": {"path": compiler, "version": version},
     "cmake": {key: value for key, value in cache.items()
-              if key in ("CMAKE_BUILD_TYPE", "BUILD_SHARED_LIBS")
+              if key in ("CMAKE_BUILD_TYPE", "BUILD_SHARED_LIBS",
+                         "ENABLE_AEAD_API_PREVIEW", "USE_ENCLIB")
               or key.startswith(("CMAKE_C_FLAGS", "CMAKE_CXX_FLAGS",
                                  "CMAKE_SHARED_LINKER_FLAGS", "CMAKE_STATIC_LINKER_FLAGS"))},
 }

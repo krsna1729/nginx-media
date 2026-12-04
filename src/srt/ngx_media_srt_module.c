@@ -2265,6 +2265,12 @@ ngx_media_srt_handler(ngx_event_t *ev)
                               &key_source->id, &key_print_str,
                               events[i].session_id);
 
+                if (ingest->conf.params != NULL) {
+                    ngx_log_error(NGX_LOG_NOTICE, ev->log, 0,
+                                  "media: srt session=%uL cryptomode=%i",
+                                  events[i].session_id, events[i].cryptomode);
+                }
+
                 if (ngx_media_srt_slot_open(ev->log, events[i].session_id,
                                             key_source) != NGX_OK)
                 {

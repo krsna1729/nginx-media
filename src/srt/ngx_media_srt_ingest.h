@@ -45,6 +45,7 @@ typedef struct {
     uint64_t    chunks;        /* CLOSE: chunks carried by the session */
     ngx_uint_t  streamid_len;
     u_char      streamid[NGX_MEDIA_SRT_STREAMID_MAX + 1];
+    ngx_int_t   cryptomode;    /* OPEN: SRTO_CRYPTOMODE, -1 when unknown */
 } ngx_media_srt_event_t;
 
 typedef struct {

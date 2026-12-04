@@ -142,6 +142,18 @@ ngx_media_srt_session_streamid(ngx_media_srt_session_t *session, u_char *buf,
 }
 
 ngx_int_t
+ngx_media_srt_session_cryptomode(ngx_media_srt_session_t *session)
+{
+    if (session == NULL || ngx_media_srt_backend() == NULL
+        || ngx_media_srt_backend()->cryptomode == NULL)
+    {
+        return -1;
+    }
+
+    return ngx_media_srt_backend()->cryptomode(session);
+}
+
+ngx_int_t
 ngx_media_srt_session_recv(ngx_media_srt_session_t *session, u_char *buf,
     size_t cap, ngx_msec_t timeout_ms)
 {

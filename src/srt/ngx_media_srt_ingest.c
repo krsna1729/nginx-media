@@ -186,6 +186,8 @@ ngx_media_srt_session_open(ngx_media_srt_ingest_t *ingest,
         event.streamid_len = (ngx_uint_t) len;
     }
 
+    event.cryptomode = ngx_media_srt_session_cryptomode(session);
+
     if (ngx_media_srt_event_push(ingest, &event) != NGX_OK) {
         ngx_media_srt_session_state_release(ingest, state);
         (void) ngx_atomic_fetch_add(&ingest->sessions_dropped, 1);

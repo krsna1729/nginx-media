@@ -8,14 +8,14 @@
   },
   {
     "lane": "gcc",
-    "fingerprint": "8e9b990839afe0331e491013fcbd79a8ae99b16921e68a201848f122f601f90b",
+    "fingerprint": "e3099a7e9b32d5abb41b5c9696b2fd96e7be89d52291b88b6bb0efe651e74160",
     "reason": "The raw GCC16 shutdown trace repeats an already-freed caller head. ngx_media_srt_haivision_session_close unlinks that exact head to session->next before freeing it. Caller/listener membership is immutable after wrapping; mux_release only decrements a locked counter and cannot free a wrapper. srt_close receives an integer handle, not the wrapper. Module teardown joins sender/ingest threads before backend traversal, so each shutdown iteration consumes a different live node or NULL.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
   },
   {
     "lane": "gcc",
-    "fingerprint": "5139a0b391697808adf9d9398101dc2ae35a9e9e171ff3f151e067cd59291171",
+    "fingerprint": "fde2f8df9da6955aaa258acfa7dd2ce1227ed22dad9102bef4d3d6eb70fc86dd",
     "reason": "Same impossible repeated freed caller-head trace as the adjacent haivision session_close diagnostic. Unlink-before-free in ngx_media_srt_haivision_session_close excludes another visit to that node; session_shutdown never frees the wrapper. Sender close/removal/shutdown serialize ownership under dest->mutex, defer close while sending, and join all senders before remaining closes. Ingest owns accepted closes on its single joined thread. No concurrent caller traversal remains during backend shutdown.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
