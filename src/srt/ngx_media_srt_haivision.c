@@ -909,11 +909,24 @@ ngx_media_srt_haivision_streamid(ngx_media_srt_session_t *session, u_char *buf,
     return (ngx_int_t) len;
 }
 
-/* the negotiated cipher; a library without the AEAD API rejects the read */
+/*
+ * The negotiated cipher, or 0 when the session is not encrypted: with
+ * enforcement off, a caller without the passphrase is accepted, and the
+ * mode read back is then only the listener's configured value.  A library
+ * without the AEAD API rejects the mode read (-1).
+ */
 static ngx_int_t
 ngx_media_srt_haivision_cryptomode(ngx_media_srt_session_t *session)
 {
-    int  mode, len = sizeof(mode);
+    int  mode, state, len = sizeof(state);
+
+    if (srt_getsockopt(session->sock, 0, SRTO_RCVKMSTATE, &state, &len)
+        == SRT_ERROR || state != SRT_KM_S_SECURED)
+    {
+        return 0;
+    }
+
+    len = sizeof(mode);
 
     if (srt_getsockopt(session->sock, 0, NGX_MEDIA_SRT_OPT_CRYPTOMODE, &mode,
                        &len) == SRT_ERROR)

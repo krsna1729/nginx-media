@@ -86,9 +86,12 @@ but a capacity claim is about one library at one version.
 (`-DENABLE_AEAD_API_PREVIEW=ON -DUSE_ENCLIB=openssl-evp`) into
 `.build/srt-haivision-gcm`, links `.build/nginx-haivision-gcm` against it, and
 runs `srt_crypto.sh` with that build's `srt-live-transmit` as the AES-GCM
-caller - the only path where a `gcm` listener is accepted rather than refused.
-The AEAD setting is part of the build's reuse check, so it never stands in for
-a plain build at the same commit.  CI runs it on every pull request.
+caller and `SRT_REQUIRE_GCM=1`, so a refused `gcm` listener fails instead of
+passing.  Running `srt_crypto.sh` (or `make srt-crypto`) against any libsrt
+that has AES-GCM needs `SRT_LIVE_TRANSMIT` from that same build; without it
+the test fails rather than prove only half.  The AEAD setting is part of the
+build's reuse check, so it never stands in for a plain build at the same
+commit.  CI runs it on every pull request.
 
 Pinned builds also write content-bound `.provenance.json` beside their transport
 artifacts and nginx binary. `source_commit` is the actual checked-out HEAD, not
