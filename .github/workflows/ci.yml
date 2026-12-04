@@ -113,7 +113,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config \
+            build-essential pkg-config cmake ninja-build \
             libpcre2-dev zlib1g-dev libssl-dev libc-ares-dev \
             ffmpeg libsrt-openssl-dev iproute2
 
@@ -169,6 +169,13 @@ jobs:
           make srt-crypto
           make rtmp-hevc
           make rtmps
+
+      # The runner's libsrt has no AES-GCM, so srt-crypto only proves that
+      # gcm is refused.  This builds the pinned Haivision/srt with the AEAD
+      # API preview and proves the other half: a GCM caller is accepted with
+      # mode 2 negotiated, AES-CTR and auto callers are rejected.
+      - name: Integration - AES-GCM against an AEAD libsrt
+        run: make srt-gcm
 
       - name: Integration - churn, soak and fault injection
         run: |

@@ -392,7 +392,11 @@ AES-GCM requires a library built with the AEAD API preview.  Haivision/srt as
 packaged by most distributions is not, so `gcm` is refused at startup with that
 reason in the log instead of silently falling back to AES-CTR.  A `gcm`
 listener accepts only callers that request AES-GCM (`SRTO_CRYPTOMODE=2`); a
-caller left on auto negotiates AES-CTR and is rejected.
+caller left on auto negotiates AES-CTR and is rejected.  ffmpeg cannot request
+it; `srt-live-transmit` from an AEAD build can, with `cryptomode=2` in the URI
+(`srt://host:port?passphrase=...&pbkeylen=32&cryptomode=2&streamid=<key>`).
+Each encrypted session logs the cipher it negotiated at `notice`, as
+`srt session=<n> cryptomode=2` (1 is AES-CTR, -1 a library that cannot say).
 
 ### `media_srt_crypto_stream <application/stream> <passphrase> [...];`
 

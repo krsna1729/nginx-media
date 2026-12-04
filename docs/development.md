@@ -82,6 +82,14 @@ since the pinned one carries the system's soname.  The distribution's libsrt
 still matters - it is what users have, and the ci matrix spans three of them -
 but a capacity claim is about one library at one version.
 
+`make srt-gcm` builds the same Haivision/srt pin with `SRT_AEAD=yes`
+(`-DENABLE_AEAD_API_PREVIEW=ON -DUSE_ENCLIB=openssl-evp`) into
+`.build/srt-haivision-gcm`, links `.build/nginx-haivision-gcm` against it, and
+runs `srt_crypto.sh` with that build's `srt-live-transmit` as the AES-GCM
+caller - the only path where a `gcm` listener is accepted rather than refused.
+The AEAD setting is part of the build's reuse check, so it never stands in for
+a plain build at the same commit.  CI runs it on every pull request.
+
 Pinned builds also write content-bound `.provenance.json` beside their transport
 artifacts and nginx binary. `source_commit` is the actual checked-out HEAD, not
 the configured tag/ref. Fingerprinting verifies hashes and the binary's actual
@@ -278,6 +286,7 @@ and fault — before anything is tagged.  A new suite target belongs in
 endpoints, is the most recent one.  `make srt-qualify` is separate: it rebuilds
 nginx with `MEDIA_SRT_BACKEND=both` and runs `srt_backend_qualify.sh`, which
 drives one scenario against the SRT library and against the UDP test double.
+`make srt-gcm` is separate too, since it builds its own SRT library.
 
 The release workflow runs `make test-integration` against the release build.
 That target shares `TEST_TARGETS` with `test-in-container` but excludes unit

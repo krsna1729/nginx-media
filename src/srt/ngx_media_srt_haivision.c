@@ -157,6 +157,8 @@ static ngx_media_srt_session_t *ngx_media_srt_session_wrap(
     ngx_media_srt_listener_t *listener, SRTSOCKET sock, ngx_log_t *log);
 static ngx_int_t ngx_media_srt_haivision_streamid(
     ngx_media_srt_session_t *session, u_char *buf, size_t cap);
+static ngx_int_t ngx_media_srt_haivision_cryptomode(
+    ngx_media_srt_session_t *session);
 static ngx_int_t ngx_media_srt_haivision_recv(
     ngx_media_srt_session_t *session, u_char *buf, size_t cap,
     ngx_msec_t timeout_ms);
@@ -222,7 +224,8 @@ ngx_media_srt_ops_t ngx_media_srt_haivision_ops = {
     ngx_media_srt_haivision_shutdown,
     ngx_media_srt_haivision_listen_bond,
     ngx_media_srt_haivision_listen_shared,
-    ngx_media_srt_haivision_connect_shared
+    ngx_media_srt_haivision_connect_shared,
+    ngx_media_srt_haivision_cryptomode
 };
 
 /*
@@ -904,6 +907,21 @@ ngx_media_srt_haivision_streamid(ngx_media_srt_session_t *session, u_char *buf,
     }
 
     return (ngx_int_t) len;
+}
+
+/* the negotiated cipher; a library without the AEAD API rejects the read */
+static ngx_int_t
+ngx_media_srt_haivision_cryptomode(ngx_media_srt_session_t *session)
+{
+    int  mode, len = sizeof(mode);
+
+    if (srt_getsockopt(session->sock, 0, NGX_MEDIA_SRT_OPT_CRYPTOMODE, &mode,
+                       &len) == SRT_ERROR)
+    {
+        return -1;
+    }
+
+    return mode;
 }
 
 /*

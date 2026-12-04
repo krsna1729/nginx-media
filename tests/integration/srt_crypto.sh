@@ -8,14 +8,15 @@
 #   2. they disagree                                   -> the publisher is
 #      rejected, nothing is registered, nothing is served
 #   3. AES-GCM is requested                            -> the listener refuses
-#      with the reason, or accepts and rejects an AES-CTR caller instead of
-#      silently falling back to it
+#      with the reason, or accepts a GCM caller (negotiated mode logged) and
+#      rejects AES-CTR and auto callers instead of silently falling back
 #   4. global and per-stream passphrases resolve independently
 #
 # Case 3 is library dependent: Haivision/srt as packaged here is built
 # without the AEAD API preview, so it has no AES-GCM.  The test asserts the
 # honest outcome either way.  ffmpeg cannot request GCM, so an AEAD library
-# is checked by the rejection of its auto (AES-CTR) caller.
+# needs SRT_LIVE_TRANSMIT from the same AEAD build as the GCM caller;
+# `make srt-gcm` builds both.
 #
 # Case 1 leaves the caller's key length unset against the default listener
 # (32); case 4 sets pbkeylen=32 explicitly, as the docs recommend.
@@ -28,6 +29,11 @@ NGINX="${NGINX_BIN:-$ROOT/.build/nginx-install/sbin/nginx}"
 RUN="$ROOT/.build/srt-crypto"
 PASS="correct-horse-battery"
 WRONG="wrong-horse-battery"
+ENCODE=(-hide_banner -loglevel error -re
+        -f lavfi -i "testsrc2=size=320x240:rate=25"
+        -f lavfi -i "sine=frequency=440:sample_rate=48000" -ac 2
+        -c:v libx264 -preset ultrafast -g 25 -pix_fmt yuv420p
+        -c:a aac -b:a 96k -f mpegts)
 
 rm -rf "$RUN"
 mkdir -p "$RUN/conf" "$RUN/logs" "$RUN/hls"
@@ -129,19 +135,25 @@ stop_nginx() {
 }
 
 publish() {
-    # $1: passphrase, $2: log file, $3: seconds, $4: extra URL query
-    local key
+    # $1: passphrase, $2: log file, $3: seconds, $4: extra URL query;
+    # KEY, when set, is an already provisioned key
+    local key="${KEY:-}"
 
-    key="$(media_test_ingest_key "$API" live crypto encoder-a srt 100)" \
+    [ -n "$key" ] \
+        || key="$(media_test_ingest_key "$API" live crypto encoder-a srt 100)" \
         || return
-    timeout "$(( $3 + 15 ))" ffmpeg -hide_banner -loglevel error -re \
-        -f lavfi -i "testsrc2=size=320x240:rate=25" \
-        -f lavfi -i "sine=frequency=440:sample_rate=48000" -ac 2 \
-        -c:v libx264 -preset ultrafast -g 25 -pix_fmt yuv420p \
-        -c:a aac -b:a 96k \
-        -t "$3" -f mpegts \
+    timeout "$(( $3 + 15 ))" ffmpeg "${ENCODE[@]}" -t "$3" \
         "srt://127.0.0.1:$PORT?mode=caller&passphrase=$1${4:-}&streamid=$key" \
         >"$2" 2>&1
+}
+
+# srt-live-transmit as the caller: unlike ffmpeg it can ask for a cipher.
+# $1: log file, $2: extra URL query; KEY is the provisioned key
+publish_slt() {
+    timeout 20 ffmpeg "${ENCODE[@]}" -t 6 - 2>/dev/null \
+        | timeout 20 "$SRT_LIVE_TRANSMIT" -q -a:no -chunk:1316 file://con \
+            "srt://127.0.0.1:$PORT?mode=caller&passphrase=$PASS&pbkeylen=32$2&streamid=$KEY" \
+            >"$1" 2>&1
 }
 
 # ---------------------------------------------------------------------------
@@ -264,18 +276,82 @@ done
 if grep -q 'srt listener ready' "$RUN/logs/error.log"; then
     echo "   aes-gcm: accepted by this SRT library"
 
-    publish "$PASS" "$RUN/case3.log" 4 &
-    PUB=$!
-    wait "$PUB" 2>/dev/null
+    [ -x "${SRT_LIVE_TRANSMIT:-}" ] || {
+        echo "FAIL: this SRT library has AES-GCM, and only a GCM caller proves" \
+             "it: set SRT_LIVE_TRANSMIT to srt-live-transmit from the same" \
+             "AEAD build (make srt-gcm)"
+        exit 1
+    }
 
-    # ffmpeg's caller is auto, which negotiates AES-CTR; a GCM listener must
-    # reject it rather than carry the stream without integrity protection.
-    if grep -q 'srt source open' "$RUN/logs/error.log"; then
-        echo "FAIL: gcm listener accepted an AES-CTR caller"
+    for _ in $(seq 1 100); do
+        curl -fsS "$API/streams" >/dev/null 2>&1 && break
+        sleep 0.1
+    done
+    KEY="$(media_test_ingest_key "$API" live crypto encoder-a srt 100)" || {
+        echo "FAIL: could not provision the gcm source"
+        exit 1
+    }
+    rm -f "$RUN/hls/live/crypto"/*.ts "$RUN/hls/live/crypto"/*.m3u8
+
+    publish_slt "$RUN/case3-gcm.log" "&cryptomode=2"
+    sleep 1
+
+    if ! grep -q 'srt source open live/crypto source=encoder-a' \
+            "$RUN/logs/error.log"; then
+        echo "FAIL: gcm listener rejected an AES-GCM caller"
+        tail -3 "$RUN/case3-gcm.log" "$RUN/logs/error.log"
         exit 1
     fi
 
-    echo "   aes-gcm listener rejected the AES-CTR caller"
+    if ! grep -q 'cryptomode=2' "$RUN/logs/error.log"; then
+        echo "FAIL: the gcm session did not negotiate AES-GCM"
+        grep 'cryptomode=' "$RUN/logs/error.log"
+        exit 1
+    fi
+
+    GOOD=""
+    for SEG in "$RUN"/hls/live/crypto/*.ts; do
+        if [ -z "$(ffmpeg -hide_banner -v error -i "$SEG" -f null - 2>&1)" ]; then
+            GOOD="$SEG"
+            break
+        fi
+    done
+
+    if [ -z "$GOOD" ]; then
+        echo "FAIL: the AES-GCM session carried no decodable media"
+        exit 1
+    fi
+
+    echo "   aes-gcm caller accepted (cryptomode=2, $(basename "$GOOD"))"
+
+    # A GCM listener must reject AES-CTR and auto callers rather than carry
+    # the stream without integrity protection: from the same AEAD library
+    # (cryptomode=1, and unset) and from ffmpeg, whose caller is auto.
+    OPENED="$(grep -c 'srt source open' "$RUN/logs/error.log")"
+
+    publish_slt "$RUN/case3-ctr.log" "&cryptomode=1"
+    publish_slt "$RUN/case3-auto.log" ""
+    publish "$PASS" "$RUN/case3-ffmpeg.log" 4 "&pbkeylen=32"
+    sleep 0.5
+    unset KEY
+
+    if [ "$(grep -c 'srt source open' "$RUN/logs/error.log")" != "$OPENED" ]
+    then
+        echo "FAIL: gcm listener accepted an AES-CTR or auto caller"
+        exit 1
+    fi
+
+    # the library names the reason; anything else is a rejection for the
+    # wrong cause and proves nothing about the cipher
+    for LOG in "$RUN/case3-ctr.log" "$RUN/case3-auto.log"; do
+        grep -q 'ERROR:CRYPTO' "$LOG" || {
+            echo "FAIL: $(basename "$LOG") was not rejected for its cipher"
+            tail -3 "$LOG"
+            exit 1
+        }
+    done
+
+    echo "   aes-gcm listener rejected the AES-CTR and auto callers"
 
 else
     if ! grep -q 'AES-GCM is not available' "$RUN/logs/error.log"; then

@@ -205,6 +205,13 @@ typedef struct {
         ngx_uint_t port, const u_char *streamid, size_t streamid_len,
         ngx_msec_t timeout_ms, const ngx_media_srt_params_t *params,
         ngx_uint_t group, ngx_log_t *log);
+
+    /*
+     * The cipher the session negotiated, as SRTO_CRYPTOMODE reports it: 1
+     * AES-CTR, 2 AES-GCM; -1 when the library cannot say (no AEAD API).
+     * NULL for a backend without encryption.
+     */
+    ngx_int_t (*cryptomode)(ngx_media_srt_session_t *session);
 } ngx_media_srt_ops_t;
 
 extern ngx_media_srt_ops_t ngx_media_srt_haivision_ops;
@@ -256,6 +263,7 @@ ngx_media_srt_session_t *ngx_media_srt_accept_ready(
     ngx_media_srt_listener_t *listener, ngx_log_t *log);
 ngx_int_t ngx_media_srt_session_streamid(ngx_media_srt_session_t *session,
     u_char *buf, size_t cap);
+ngx_int_t ngx_media_srt_session_cryptomode(ngx_media_srt_session_t *session);
 ngx_int_t ngx_media_srt_session_recv(ngx_media_srt_session_t *session,
     u_char *buf, size_t cap, ngx_msec_t timeout_ms);
 

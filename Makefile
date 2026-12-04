@@ -9,7 +9,7 @@ NGINX_VERSION ?= 1.30.5
     failover hls hls-push hls-push-faults hls-push-profiles hls-push-conformance ffmpeg-interop hls-pull hls-ingest hls-profile \
     file-source transform \
     stream-delete churn rtmp rtmp-preauth rtmp-hevc rtmps rtmp-workers srt-output srt-output-mux \
-    srt-lane-isolation srt-lane-isolation-fanout srt-crypto srt-shared-port ingest-keys \
+    srt-lane-isolation srt-lane-isolation-fanout srt-crypto srt-gcm srt-shared-port ingest-keys \
     srt-worker-ports multi-worker soak fault netns srt-qualify bench-hls \
     bench-hls-fanout bench-push-fanout bench-fanout-delay \
     srt-pinned nginx-robotweax install onboarding clean
@@ -260,6 +260,16 @@ test-integration:
 
 srt-crypto:
 	tests/integration/srt_crypto.sh
+
+# srt-crypto with AES-GCM actually negotiated: the pinned Haivision/srt built
+# with the AEAD API preview into its own prefix, nginx linked against it, and
+# srt-live-transmit from the same build as the GCM caller.  Needs make nginx.
+srt-gcm:
+	. scripts/srt-pins.sh && SRT_AEAD=yes scripts/build-pinned-nginx.sh \
+	    haivision-gcm "$$SRT_REPO" "$$SRT_REF" srt-gcm
+	NGINX_BIN=$(CURDIR)/.build/nginx-haivision-gcm/install/sbin/nginx \
+	SRT_LIVE_TRANSMIT=$(CURDIR)/.build/srt-haivision-gcm/bin/srt-live-transmit \
+	    tests/integration/srt_crypto.sh
 
 # One SRT ingest endpoint per worker: media_srt_listen may be given once per
 # worker, worker i binds the i-th entry, and a publisher placed on a worker's
