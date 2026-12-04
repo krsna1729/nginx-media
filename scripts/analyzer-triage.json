@@ -8,15 +8,15 @@
   },
   {
     "lane": "gcc",
-    "fingerprint": "82daf3d54a7cb9c177da1c058fc70ef2646a0f2054a20be8eb9057ae490afb67",
-    "reason": "The raw GCC16 shutdown trace repeats an already-freed caller head. haivision.c:1314-1328 unlinks that exact head to session->next before freeing it. Caller/listener membership is immutable after wrapping; mux_release only decrements a locked counter and cannot free a wrapper. srt_close receives an integer handle, not the wrapper. Module teardown joins sender/ingest threads before backend traversal, so each shutdown iteration consumes a different live node or NULL.",
+    "fingerprint": "8e9b990839afe0331e491013fcbd79a8ae99b16921e68a201848f122f601f90b",
+    "reason": "The raw GCC16 shutdown trace repeats an already-freed caller head. ngx_media_srt_haivision_session_close unlinks that exact head to session->next before freeing it. Caller/listener membership is immutable after wrapping; mux_release only decrements a locked counter and cannot free a wrapper. srt_close receives an integer handle, not the wrapper. Module teardown joins sender/ingest threads before backend traversal, so each shutdown iteration consumes a different live node or NULL.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
   },
   {
     "lane": "gcc",
-    "fingerprint": "43560716b25684eea2f151c9617adbf12514c89a80abbe3a246ec27c8369cc8e",
-    "reason": "Same impossible repeated freed caller-head trace as the adjacent haivision session_close diagnostic. Unlink-before-free at haivision.c:1314-1328 excludes another visit to that node; session_shutdown never frees the wrapper. Sender close/removal/shutdown serialize ownership under dest->mutex, defer close while sending, and join all senders before remaining closes. Ingest owns accepted closes on its single joined thread. No concurrent caller traversal remains during backend shutdown.",
+    "fingerprint": "5139a0b391697808adf9d9398101dc2ae35a9e9e171ff3f151e067cd59291171",
+    "reason": "Same impossible repeated freed caller-head trace as the adjacent haivision session_close diagnostic. Unlink-before-free in ngx_media_srt_haivision_session_close excludes another visit to that node; session_shutdown never frees the wrapper. Sender close/removal/shutdown serialize ownership under dest->mutex, defer close while sending, and join all senders before remaining closes. Ingest owns accepted closes on its single joined thread. No concurrent caller traversal remains during backend shutdown.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
   },
@@ -57,8 +57,8 @@
   },
   {
     "lane": "clang",
-    "fingerprint": "b7e8aabb334c37cc8faaf9869e4a2c3689f214d61e50b8475d3c315de2f10371",
-    "reason": "The RTMP module plist assumes i>=packet.nparts at i=0 and executes chain construction zero times after the external writer succeeds. rtmp_writer_message emits at least one chunk header on every success, including zero-length messages (rtmp_wire.c:917-1015). Each part then obtains a checked non-NULL buffer/link before publication in rtmp_module.c:666-724; failure returns immediately. Thus out_last and its buf are non-NULL at line741. The trace violates the writer postcondition rather than exposing a reachable empty chain.",
+    "fingerprint": "5b82c881e75f281b0a95ae4ab71b6f63ef048a303d92875ea1b6e1d8feb5b694",
+    "reason": "The RTMP module plist assumes i>=packet.nparts at i=0 and executes chain construction zero times after the external writer succeeds. rtmp_writer_message emits at least one chunk header on every success, including zero-length messages. Each part then obtains a checked non-NULL buffer/link before publication; failure returns immediately. Thus out_last and its buf are non-NULL at the flush assignment. The trace violates the writer postcondition rather than exposing a reachable empty chain.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
   },
@@ -79,7 +79,7 @@
   },
   {
     "lane": "clang",
-    "fingerprint": "580aa0255e30158b1a1a778a1fa0054882e359c5f66d4d16bb71076262e717fb",
+    "fingerprint": "e4f4e2e13e798ed0c9bf7e3ba21165512e4bea6bb350616840df7c76ad933c43",
     "reason": "The exact response plist takes the first CRLF with have=0, writes line[0]=NUL, then impossibly assumes strlen(line)<13 is false and reads line[7]. strlen is zero on that path and short-circuits to error. In all successful line reads preceding bytes and the terminator are initialized; embedded NUL/LF and exhaustion are rejected, so strlen>=13 implies bytes0..12 were written. Existing HTTP/TLS malformed/short/empty response cases exercise these boundaries without blanket stack zeroing.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
