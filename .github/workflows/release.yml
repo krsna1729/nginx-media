@@ -130,16 +130,16 @@ jobs:
           # module sources and build glue
           tar -cf - \
               --exclude='.build' --exclude='.git' --exclude='dist' \
-              config src tests scripts Makefile README.md \
+              config src tests scripts Makefile README.md LICENSE \
               | tar -xf - -C "dist/$STAGE"
 
           # the built servers, for anyone who wants the exact artifact:
           # one dynamic against the pinned libsrt, one static with no
           # library dependencies at all
           tar -czf "dist/nginx-$VERSION-linux-x86_64.tar.gz" \
-              -C .build/nginx-haivision/install sbin/nginx
+              LICENSE -C .build/nginx-haivision/install sbin/nginx
           tar -czf "dist/nginx-$VERSION-linux-x86_64-static.tar.gz" \
-              -C .build/static nginx
+              LICENSE -C .build/static nginx
 
           tar -czf "dist/$STAGE.tar.gz" -C dist "$STAGE"
           rm -rf "dist/$STAGE"

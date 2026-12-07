@@ -166,6 +166,7 @@ ARG IMAGE_SOURCE=https://github.com/krsna1729/nginx-media
 LABEL org.opencontainers.image.title="nginx-media" \
       org.opencontainers.image.description="An NGINX media subsystem: redundant sources selected into one logical program and carried to consumers" \
       org.opencontainers.image.source="${IMAGE_SOURCE}" \
+      org.opencontainers.image.licenses="BSD-2-Clause" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.revision="${IMAGE_REVISION}" \
       org.opencontainers.image.created="${IMAGE_CREATED}"
@@ -196,6 +197,7 @@ RUN apt-get update \
 # paths nginx resolves at run time.  Without it the image builds and exits on
 # start, because the link below points at nothing.
 COPY --from=build /usr/local/nginx /usr/local/nginx
+COPY LICENSE /usr/share/doc/nginx-media/LICENSE
 RUN ln -s /usr/local/nginx/sbin/nginx /usr/local/sbin/nginx
 
 COPY container/nginx.conf /etc/nginx/nginx.conf
