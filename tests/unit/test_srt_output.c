@@ -845,6 +845,230 @@ test_connecting_removal_owns_strings_and_model(void)
     ngx_media_srt_set_backend(&ngx_media_srt_udp_ops);
 }
 
+/*
+ * A backend whose "dead" destination never answers the handshake: connect()
+ * returns at once with a session that stays connecting for good, as libsrt's
+ * asynchronous connect does towards an address that drops every packet.
+ * Everything else behaves as the UDP test double.
+ */
+#define STALLED_MAX  8
+
+static pthread_mutex_t           stalled_lock = PTHREAD_MUTEX_INITIALIZER;
+static ngx_media_srt_session_t  *stalled[STALLED_MAX];
+static ngx_uint_t                stalled_connects, stalled_closes;
+
+static ngx_uint_t
+stalled_find(ngx_media_srt_session_t *session)
+{
+    ngx_uint_t  i;
+
+    for (i = 0; i < STALLED_MAX; i++) {
+        if (stalled[i] == session) {
+            return i;
+        }
+    }
+
+    return STALLED_MAX;
+}
+
+static ngx_media_srt_session_t *
+stalling_connect(const u_char *host, ngx_uint_t port, const u_char *streamid,
+    size_t streamid_len, ngx_msec_t timeout_ms,
+    const ngx_media_srt_params_t *params, ngx_uint_t group, ngx_log_t *log)
+{
+    ngx_media_srt_session_t  *session;
+    ngx_uint_t                slot;
+
+    (void) group;
+
+    if (streamid_len != 4 || memcmp(streamid, "dead", 4) != 0) {
+        return ngx_media_srt_udp_ops.connect(host, port, streamid,
+                                             streamid_len, timeout_ms, params,
+                                             log);
+    }
+
+    /* nothing listens there; the session only has to be a real one */
+    session = ngx_media_srt_udp_ops.connect(host, port + 1, streamid,
+                                            streamid_len, timeout_ms, params,
+                                            log);
+    (void) pthread_mutex_lock(&stalled_lock);
+    slot = stalled_find(NULL);
+    if (session != NULL && slot < STALLED_MAX) {
+        stalled[slot] = session;
+        stalled_connects++;
+    }
+    (void) pthread_mutex_unlock(&stalled_lock);
+
+    return session;
+}
+
+static ngx_int_t
+stalling_state(ngx_media_srt_session_t *session)
+{
+    ngx_uint_t  slot;
+
+    (void) pthread_mutex_lock(&stalled_lock);
+    slot = stalled_find(session);
+    (void) pthread_mutex_unlock(&stalled_lock);
+
+    return (slot < STALLED_MAX) ? NGX_AGAIN : NGX_OK;
+}
+
+static void
+stalling_close(ngx_media_srt_session_t *session)
+{
+    ngx_uint_t  slot;
+
+    (void) pthread_mutex_lock(&stalled_lock);
+    slot = stalled_find(session);
+    if (slot < STALLED_MAX) {
+        stalled[slot] = NULL;
+        stalled_closes++;
+    }
+    (void) pthread_mutex_unlock(&stalled_lock);
+
+    ngx_media_srt_udp_ops.session_close(session);
+}
+
+static uint64_t
+test_now_ms(void)
+{
+    struct timespec  ts;
+
+    (void) clock_gettime(CLOCK_MONOTONIC, &ts);
+
+    return (uint64_t) ts.tv_sec * 1000 + (uint64_t) ts.tv_nsec / 1000000;
+}
+
+/*
+ * A destination whose handshake never completes shares its lane with a
+ * healthy one.  The lane must keep sending to the healthy one while the dead
+ * one is still connecting, fail the dead attempt at connect_timeout by itself
+ * (the transport never reports failure here), close the abandoned session and
+ * retry it.  A connect that waited for its handshake held the lane for the
+ * whole timeout on every retry.
+ */
+static void
+test_dead_destination_does_not_stall_its_lane(void)
+{
+    ngx_media_srt_ops_t           ops = ngx_media_srt_udp_ops;
+    ngx_media_srt_listener_t     *listener;
+    ngx_media_srt_outputs_t      *outs = NULL;
+    ngx_media_srt_output_conf_t   conf;
+    ngx_media_srt_out_event_t     events[64];
+    ngx_media_srt_egress_stats_t  stats[NGX_MEDIA_SRT_EGRESS_SHARDS];
+    ngx_media_buf_t              *b;
+    u_char                        ids[NGX_MEDIA_SRT_EGRESS_SHARDS + 1][8];
+    ngx_uint_t                    total = NGX_MEDIA_SRT_EGRESS_SHARDS + 1;
+    ngx_uint_t                    i, n, connects = 0;
+    uint64_t                      start, now, mate_connected = 0,
+                                  mate_sent = 0, dead_failed = 0;
+
+    TEST_CASE("a destination that never connects does not stall its lane");
+
+    ops.connect_shared = stalling_connect;
+    ops.connect_state = stalling_state;
+    ops.session_close = stalling_close;
+    stalled_connects = stalled_closes = 0;
+    ngx_media_srt_set_backend(&ops);
+
+    listener = ngx_media_srt_listen((const u_char *) "127.0.0.1", 24593, NULL,
+                                    NULL);
+    TEST_ASSERT_NOT_NULL(listener);
+
+    memset(&conf, 0, sizeof(conf));
+    conf.application.len = 4;
+    conf.application.data = (u_char *) "live";
+    conf.stream.len = 4;
+    conf.stream.data = (u_char *) "news";
+    conf.host.len = 9;
+    conf.host.data = (u_char *) "127.0.0.1";
+    conf.port = 24593;
+    conf.max_units = 64;
+    conf.max_bytes = 256 * 1024;
+    conf.connect_timeout = 400;
+    conf.send_timeout = 1000;
+
+    TEST_ASSERT_EQ_INT(ngx_media_srt_outputs_start(&outs, NULL, 0, 64, 16,
+                                                   NULL), NGX_OK);
+    start = test_now_ms();
+
+    /* slot 0 is dead; slot 16 is its lane-mate; 1-15 fill the other lanes */
+    for (i = 0; i < total; i++) {
+        conf.streamid.len = (i == 0)
+            ? 4 : (size_t) snprintf((char *) ids[i], sizeof(ids[i]), "d%lu",
+                                    (unsigned long) i);
+        conf.streamid.data = (i == 0) ? (u_char *) "dead" : ids[i];
+        TEST_ASSERT_EQ_INT(ngx_media_srt_outputs_add(outs, &conf, NULL, NULL),
+                           NGX_OK);
+    }
+
+    b = burst(1316);
+    TEST_ASSERT_NOT_NULL(b);
+
+    while ((now = test_now_ms()) - start < 3000) {
+        n = ngx_media_srt_outputs_event_read(outs, events, 64);
+        for (i = 0; i < n; i++) {
+            if (events[i].index == NGX_MEDIA_SRT_EGRESS_SHARDS
+                && events[i].type == NGX_MEDIA_SRT_OUT_EVENT_CONNECTED
+                && mate_connected == 0)
+            {
+                mate_connected = now - start + 1;
+            }
+            if (events[i].index == 0
+                && events[i].type == NGX_MEDIA_SRT_OUT_EVENT_FAILED
+                && dead_failed == 0)
+            {
+                dead_failed = now - start + 1;
+            }
+        }
+
+        if (mate_connected != 0 && mate_sent == 0) {
+            (void) ngx_media_srt_outputs_push(outs, &conf.application,
+                                              &conf.stream, 1, 1, b, 1316, 1);
+            n = ngx_media_srt_outputs_stats_get(outs, stats,
+                                                NGX_MEDIA_SRT_EGRESS_SHARDS);
+            if (n > 0 && stats[0].sent_bytes > 0) {
+                mate_sent = now - start + 1;
+            }
+        }
+
+        (void) pthread_mutex_lock(&stalled_lock);
+        connects = stalled_connects;
+        (void) pthread_mutex_unlock(&stalled_lock);
+
+        if (dead_failed != 0 && connects >= 2 && mate_sent != 0) {
+            break;
+        }
+
+        (void) nanosleep(&(struct timespec) { 0, 5 * 1000 * 1000 }, NULL);
+    }
+
+    ngx_media_buf_unref(b);
+
+    CHECK(mate_connected != 0 && mate_connected < 300,
+          "the lane-mate connected while the dead one was connecting: %llu ms",
+          (unsigned long long) mate_connected);
+    CHECK(mate_sent != 0 && (dead_failed == 0 || mate_sent < dead_failed),
+          "the lane-mate sent before the dead attempt timed out: sent at %llu "
+          "ms, failed at %llu ms", (unsigned long long) mate_sent,
+          (unsigned long long) dead_failed);
+    CHECK(dead_failed >= 350 && dead_failed < 1500,
+          "the dead attempt failed at connect_timeout (400 ms): %llu ms",
+          (unsigned long long) dead_failed);
+    CHECK(connects >= 2, "the dead destination was retried: %lu attempts",
+          (unsigned long) connects);
+
+    ngx_media_srt_outputs_stop(outs);
+    ngx_media_srt_listen_close(listener);
+
+    CHECK(stalled_closes == stalled_connects,
+          "every abandoned attempt was closed: %lu of %lu",
+          (unsigned long) stalled_closes, (unsigned long) stalled_connects);
+
+    ngx_media_srt_set_backend(&ngx_media_srt_udp_ops);
+}
+
 int
 main(void)
 {
@@ -859,6 +1083,7 @@ main(void)
     test_shared_sender_pool();
     test_lane_multiplexer_groups();
     test_connecting_removal_owns_strings_and_model();
+    test_dead_destination_does_not_stall_its_lane();
 
     TEST_LEAKS();
     TEST_MAIN_END();

@@ -51,6 +51,7 @@ back to a worker through an eventfd rather than touching worker state directly:
 |---|---|---|
 | SRT ingest | `ngx_media_srt_ingest.c` | a bounded raw-TS queue plus an eventfd |
 | SRT egress shards (16 stable lanes, adaptive active senders) | `ngx_media_srt_output.c` | a bounded shard-feed queue and per-destination queues |
+| SRT and RTMP destination DNS (one per worker) | `ngx_media_dns.c` | a bounded request queue and per-query result |
 | Recording writer | `ngx_media_record.c` | a work queue |
 | HLS ingest reader (one per ingest source) | `ngx_media_hls_ingest.c` | publishes frames through the stream's publish path |
 | HLS pull reader (one per pull source) | `ngx_media_hls_pull.c` | publishes frames through the stream's publish path |
@@ -76,9 +77,10 @@ retransmissions do not change the sender count.  The manager never migrates a
 destination between workers, and RTMP sockets remain on their owning event
 loop.
 
-RTMP, the file source and the HTTP control API run entirely inside worker event
-loops: a file source advances from the runtime tick, never from a thread of its
-own.  Every thread is joined on the paths that stop it, including reload and
+RTMP connections, the file source and the HTTP control API run inside worker
+event loops. RTMP destinations only poll DNS results there; a file source
+advances from the runtime tick, never from a thread of its own. Every thread is
+joined on the paths that stop it, including reload and
 shutdown: a reader is stopped and joined before the source it publishes into is
 torn down, and the recording writer is started and stopped repeatedly with work
 queued and in flight, under ThreadSanitizer.
@@ -565,11 +567,14 @@ The source-level path is intentionally visible:
   pool - one per lane in use, up to the granted CPUs - maps those logical
   lanes across its current active worker count,
   so scaling does not move a destination to a different shard.  Each lane
-  services its slots and calls only `connect_shared`, `send`, `stats`,
-  `session_shutdown` and `session_close`.  The lane is also the destination's
-  transport multiplexer group: a lane's destinations share one library
-  endpoint, so the library's send and receive threads follow the 16 lanes
-  rather than the fanout (a backend without groups connects privately).
+  services its slots and calls only `connect_shared`, `connect_state`, `send`,
+  `stats`, `session_shutdown` and `session_close`, none of which waits: a
+  connect only starts the handshake, later passes poll it, and the lane fails
+  the attempt at the destination's connect timeout itself, so a destination
+  that never answers costs its lane-mates nothing.  The lane is also the
+  destination's transport multiplexer group: a lane's destinations share one
+  library endpoint, so the library's send and receive threads follow the 16
+  lanes rather than the fanout (a backend without groups connects privately).
 - `src/srt/ngx_media_srt_udp.c` is a plain-UDP conformance double.  It is not a
   third SRT runtime and must not be used to infer reliability, encryption,
   pacing, group or library-thread behavior.

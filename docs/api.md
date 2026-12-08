@@ -394,6 +394,10 @@ For a socket destination (`srt`, `rtmp`):
  "streamid":"#!::r=live/news,m=publish,s=out"}
 ```
 
+`host` can be a DNS name or a numeric IPv4 or IPv6 address. IPv6 may be
+bare or bracketed here because `port` is separate. The SRT UDP test double
+supports only IPv4. See [destination connection behavior](operations.md#destination-connection-behavior).
+
 For an HLS push destination, `host` is the endpoint URL and `path` is the
 program's HLS output directory; there is no port:
 

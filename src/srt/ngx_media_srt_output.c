@@ -1,6 +1,8 @@
 #include "ngx_media_srt_output.h"
 #include "ngx_media_egress_manager.h"
+#include "ngx_media_dns.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,6 +20,7 @@
 #define NGX_MEDIA_SRT_FEED_MAX_BYTES      (8 * 1024 * 1024)
 
 #define NGX_MEDIA_SRT_DEST_RETRY          1000
+#define NGX_MEDIA_SRT_DNS_TIMEOUT        5000
 typedef struct {
     ngx_media_buf_t  *burst;
     size_t            len;
@@ -50,6 +53,8 @@ typedef struct {
     u_char                     *strings; /* immutable until connect/send drains */
     ngx_media_srt_queue_t        queue;
     ngx_media_srt_session_t     *session;
+    ngx_media_srt_session_t     *pending;  /* a connect still in progress */
+    ngx_media_dns_query_t       *dns;
     ngx_media_buf_t             *inflight_burst;
     pthread_mutex_t              mutex;
     ngx_uint_t                   shard;
@@ -75,6 +80,7 @@ typedef struct {
     uint64_t                     reported_blocked;
     uint64_t                     reported_reconnects;
     ngx_msec_t                   retry_at;
+    ngx_msec_t                   connect_deadline;
     ngx_msec_t                   stats_at;
     ngx_msec_t                   egress_at;
 } ngx_media_srt_output_t;
@@ -613,11 +619,187 @@ ngx_media_srt_out_slot_matches(const ngx_media_srt_output_t *dest,
                          stream->len) == 0;
 }
 
+static ngx_int_t
+ngx_media_srt_out_resolve(const ngx_media_srt_output_conf_t *conf,
+    ngx_media_dns_query_t **dns, ngx_uint_t choice, ngx_msec_t now,
+    ngx_msec_t *deadline, ngx_media_dns_address_t *address, ngx_log_t *log)
+{
+    ngx_int_t rc;
+    int status;
+
+    if (*dns == NULL) {
+        rc = ngx_media_dns_literal(&conf->host, conf->port, address);
+        if (rc != NGX_DECLINED) {
+            return rc;
+        }
+
+        *dns = ngx_media_dns_submit(&conf->host, conf->port,
+            ngx_media_srt_backend()->ipv6_caller ? AF_UNSPEC : AF_INET,
+            SOCK_DGRAM);
+        *deadline = now + NGX_MEDIA_SRT_DNS_TIMEOUT;
+        if (*dns == NULL) {
+            return NGX_ERROR;
+        }
+        return NGX_AGAIN;
+    }
+
+    rc = ngx_media_dns_result(*dns, choice, address, &status);
+    if (rc == NGX_AGAIN && now < *deadline) {
+        return NGX_AGAIN;
+    }
+    ngx_media_dns_release(*dns);
+    *dns = NULL;
+
+    if (rc != NGX_OK) {
+        ngx_log_error(NGX_LOG_WARN, log, 0,
+                      "media: srt output DNS lookup failed for %V: %s",
+                      &conf->host, ares_strerror(rc == NGX_AGAIN
+                                                 ? ARES_ETIMEOUT : status));
+        return NGX_ERROR;
+    }
+    return NGX_OK;
+}
+
+static ngx_media_srt_session_t *
+ngx_media_srt_out_dial(ngx_media_srt_outputs_t *outs,
+    const ngx_media_srt_output_conf_t *conf,
+    const ngx_media_dns_address_t *address, ngx_uint_t shard)
+{
+    char host[INET6_ADDRSTRLEN];
+    const void *ip;
+    int family = address->addr.ss_family;
+
+    ip = family == AF_INET
+         ? (const void *) &((const struct sockaddr_in *) &address->addr)->sin_addr
+         : (const void *) &((const struct sockaddr_in6 *) &address->addr)->sin6_addr;
+    if (inet_ntop(family, ip, host, sizeof(host)) == NULL) {
+        return NULL;
+    }
+
+    /* The stable logical lane is also the transport's multiplexer group. */
+    return ngx_media_srt_connect_shared((u_char *) host, conf->port,
+        conf->streamid.len ? conf->streamid.data : NULL, conf->streamid.len,
+        conf->connect_timeout, conf->params, (shard % outs->mux_groups) + 1,
+        outs->log);
+}
+
+/*
+ * Advances the destination's connection by one nonblocking step.  Entered
+ * with dest->mutex held and no session; returns with it released, and
+ * nonzero when the step did work.
+ *
+ * A lane serves many destinations from one thread, so nothing here may wait:
+ * DNS runs on the resolver thread and each later pass polls the result or
+ * the transport handshake. The lane owns the attempt while connecting is
+ * set; otherwise whoever holds dest->mutex may cancel it.
+ */
+static ngx_uint_t
+ngx_media_srt_out_connect(ngx_media_srt_outputs_t *outs,
+    ngx_media_srt_output_t *dest, ngx_uint_t index, ngx_msec_t now)
+{
+    ngx_media_srt_output_conf_t  conf;
+    ngx_media_srt_session_t     *pending;
+    ngx_media_dns_query_t       *dns;
+    ngx_media_dns_address_t      address;
+    ngx_msec_t                   deadline;
+    ngx_media_destination_t     *model;
+    u_char                      *strings;
+    uint64_t                     epoch;
+    ngx_uint_t                   started, choice;
+    ngx_int_t                    rc;
+
+    if (dest->retry_at > now) {
+        (void) pthread_mutex_unlock(&dest->mutex);
+        return 0;
+    }
+
+    dest->connecting = 1;
+    conf = dest->conf;
+    epoch = dest->epoch;
+    pending = dest->pending;
+    dns = dest->dns;
+    deadline = dest->connect_deadline;
+    choice = dest->reconnects;
+    started = (pending == NULL && dns == NULL);
+    (void) pthread_mutex_unlock(&dest->mutex);
+
+    rc = NGX_OK;
+    if (pending == NULL) {
+        rc = ngx_media_srt_out_resolve(&conf, &dns, choice, now, &deadline,
+                                       &address, outs->log);
+        if (rc == NGX_OK) {
+            pending = ngx_media_srt_out_dial(outs, &conf, &address, dest->shard);
+            deadline = now + conf.connect_timeout;
+        }
+    }
+
+    if (rc == NGX_OK) {
+        rc = (pending != NULL) ? ngx_media_srt_session_connect_state(pending)
+                               : NGX_ERROR;
+        if (rc == NGX_AGAIN && now >= deadline) {
+            rc = NGX_ERROR;
+        }
+    }
+
+    (void) pthread_mutex_lock(&dest->mutex);
+    dest->connecting = 0;
+
+    if (dest->epoch != epoch || !dest->used || !dest->running) {
+        strings = dest->strings;
+        model = dest->conf.model;
+        dest->strings = NULL;
+        dest->conf.model = NULL;
+        dest->pending = NULL;
+        dest->dns = NULL;
+        (void) pthread_mutex_unlock(&dest->mutex);
+        ngx_media_dns_release(dns);
+        if (pending != NULL) {
+            ngx_media_srt_session_close(pending);
+        }
+        ngx_free(strings);
+        ngx_media_destination_release(model);
+        return 1;
+    }
+
+    if (rc == NGX_AGAIN) {
+        dest->dns = dns;
+        dest->pending = pending;
+        dest->connect_deadline = deadline;
+        (void) pthread_mutex_unlock(&dest->mutex);
+        return started;
+    }
+
+    dest->pending = NULL;
+    dest->dns = NULL;
+    dest->reconnects++;
+
+    if (rc != NGX_OK) {
+        dest->transport_errors++;
+        dest->retry_at = now + NGX_MEDIA_SRT_DEST_RETRY;
+        (void) pthread_mutex_unlock(&dest->mutex);
+        ngx_media_dns_release(dns);
+        if (pending != NULL) {
+            ngx_media_srt_session_close(pending);
+        }
+        ngx_media_srt_out_report(outs, index, NGX_MEDIA_SRT_OUT_EVENT_FAILED);
+        return 1;
+    }
+
+    dest->session = pending;
+    dest->retry_at = 0;
+    dest->cursor = 0;
+    dest->stats_at = 0;
+    ngx_media_srt_queue_resync(&dest->queue);
+    (void) pthread_mutex_unlock(&dest->mutex);
+
+    ngx_media_srt_out_report(outs, index, NGX_MEDIA_SRT_OUT_EVENT_CONNECTED);
+    return 1;
+}
+
 static ngx_uint_t
 ngx_media_srt_out_service(ngx_media_srt_outputs_t *outs,
     ngx_media_srt_output_t *dest, ngx_uint_t index, ngx_msec_t now)
 {
-    ngx_media_srt_output_conf_t  connect_conf;
     ngx_media_srt_session_t     *session;
     ngx_media_srt_stats_t        transport_stats;
     ngx_media_buf_t             *burst;
@@ -637,75 +819,8 @@ ngx_media_srt_out_service(ngx_media_srt_outputs_t *outs,
 
     ngx_media_srt_out_egress_report(dest, now);
 
-
     if (dest->session == NULL) {
-        if (dest->retry_at > now) {
-            (void) pthread_mutex_unlock(&dest->mutex);
-            return 0;
-        }
-
-        dest->connecting = 1;
-        connect_conf = dest->conf;
-        epoch = dest->epoch;
-        (void) pthread_mutex_unlock(&dest->mutex);
-
-        /*
-         * The destination's logical lane is its multiplexer group: a lane's
-         * destinations share one transport endpoint and one pair of library
-         * threads, so the transport's thread count follows the lanes and not
-         * the fanout.  Lanes are stable for a destination's lifetime, which
-         * a shared endpoint needs - a session cannot move between them.
-         */
-        ngx_uint_t mux_groups = outs->mux_groups ? outs->mux_groups
-                                                 : NGX_MEDIA_SRT_EGRESS_SHARDS;
-        uintptr_t  group = (dest->shard % mux_groups) + 1;
-
-        session = ngx_media_srt_connect_shared(
-            connect_conf.host.data, connect_conf.port,
-            connect_conf.streamid.len ? connect_conf.streamid.data : NULL,
-            connect_conf.streamid.len, connect_conf.connect_timeout,
-            connect_conf.params, group, outs->log);
-
-        (void) pthread_mutex_lock(&dest->mutex);
-
-        if (dest->epoch != epoch || !dest->used || !dest->running) {
-            dest->connecting = 0;
-            strings = dest->strings;
-            model = dest->conf.model;
-            dest->strings = NULL;
-            dest->conf.model = NULL;
-            if (session != NULL) {
-                ngx_media_srt_session_close(session);
-            }
-            (void) pthread_mutex_unlock(&dest->mutex);
-            ngx_free(strings);
-            ngx_media_destination_release(model);
-            return 1;
-        }
-
-        dest->connecting = 0;
-
-        if (session == NULL) {
-            dest->reconnects++;
-            dest->transport_errors++;
-            dest->retry_at = now + NGX_MEDIA_SRT_DEST_RETRY;
-            (void) pthread_mutex_unlock(&dest->mutex);
-            ngx_media_srt_out_report(outs, index,
-                                     NGX_MEDIA_SRT_OUT_EVENT_FAILED);
-            return 1;
-        }
-
-        dest->session = session;
-        dest->reconnects++;
-        dest->retry_at = 0;
-        dest->cursor = 0;
-        dest->stats_at = 0;
-        ngx_media_srt_queue_resync(&dest->queue);
-        (void) pthread_mutex_unlock(&dest->mutex);
-
-        ngx_media_srt_out_report(outs, index,
-                                 NGX_MEDIA_SRT_OUT_EVENT_CONNECTED);
-        return 1;
+        return ngx_media_srt_out_connect(outs, dest, index, now);
     }
 
     if (now - dest->stats_at >= 1000) {
@@ -1219,7 +1334,8 @@ ngx_media_srt_outputs_add(ngx_media_srt_outputs_t *outs,
         dest = &outs->destinations[i];
         (void) pthread_mutex_lock(&dest->mutex);
         if (!dest->used && !dest->sending && !dest->connecting
-            && dest->session == NULL && dest->inflight_burst == NULL)
+            && dest->session == NULL && dest->pending == NULL
+            && dest->inflight_burst == NULL)
         {
             break;
         }
@@ -1277,6 +1393,7 @@ ngx_media_srt_outputs_add(ngx_media_srt_outputs_t *outs,
     dest->reported_reconnects = 0;
     dest->egress_at = 0;
     dest->retry_at = 0;
+    dest->connect_deadline = 0;
     dest->stats_at = 0;
     dest->connecting = 0;
     dest->epoch++;
@@ -1304,6 +1421,8 @@ ngx_media_srt_outputs_remove(ngx_media_srt_outputs_t *outs, ngx_uint_t index)
 {
     ngx_media_srt_output_t  *dest;
     ngx_uint_t              j;
+    ngx_media_srt_session_t *pending = NULL;
+    ngx_media_dns_query_t   *dns = NULL;
     ngx_media_destination_t *model = NULL;
     u_char                 *strings = NULL;
 
@@ -1341,6 +1460,14 @@ ngx_media_srt_outputs_remove(ngx_media_srt_outputs_t *outs, ngx_uint_t index)
         dest->session = NULL;
     }
 
+    /* a lane thread inside a connect step closes its own attempt */
+    if (!dest->connecting) {
+        pending = dest->pending;
+        dest->pending = NULL;
+        dns = dest->dns;
+        dest->dns = NULL;
+    }
+
     if (!dest->sending && dest->inflight_burst != NULL) {
         ngx_media_buf_unref(dest->inflight_burst);
         dest->inflight_burst = NULL;
@@ -1361,6 +1488,10 @@ ngx_media_srt_outputs_remove(ngx_media_srt_outputs_t *outs, ngx_uint_t index)
 
     (void) pthread_mutex_unlock(&dest->mutex);
     (void) pthread_rwlock_unlock(&outs->destinations_lock);
+    ngx_media_dns_release(dns);
+    if (pending != NULL) {
+        ngx_media_srt_session_close(pending);
+    }
     ngx_free(strings);
     ngx_media_destination_release(model);
 
@@ -1423,6 +1554,11 @@ ngx_media_srt_outputs_stop(ngx_media_srt_outputs_t *outs)
             ngx_media_srt_session_close(dest->session);
             dest->session = NULL;
         }
+        if (dest->pending != NULL) {
+            ngx_media_srt_session_close(dest->pending);
+            dest->pending = NULL;
+        }
+        ngx_media_dns_release(dest->dns);
         if (dest->inflight_burst != NULL) {
             ngx_media_buf_unref(dest->inflight_burst);
             dest->inflight_burst = NULL;

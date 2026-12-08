@@ -98,6 +98,13 @@ typedef struct {
      * Caller side (goal doc 11, SRT output): connects to a destination and
      * sends already prepared transport bytes.  The adapter never prepares or
      * fans out media itself.
+     *
+     * connect() never waits for the handshake: it returns a session whose
+     * connection may still be in progress, and connect_state() reports how
+     * it went.  The SRT output calls it from an egress lane that serves many
+     * destinations, so a connect that waited out its timeout on one dead
+     * destination stalled every healthy one beside it.  timeout_ms is still
+     * handed to the library as its own bound on the attempt.
      */
     ngx_media_srt_session_t *(*connect)(const u_char *host, ngx_uint_t port,
         const u_char *streamid, size_t streamid_len, ngx_msec_t timeout_ms,
@@ -212,6 +219,15 @@ typedef struct {
      * NULL for a backend without encryption.
      */
     ngx_int_t (*cryptomode)(ngx_media_srt_session_t *session);
+
+    /*
+     * How the connection connect() started is going, without waiting:
+     * NGX_OK connected, NGX_AGAIN still connecting, NGX_ERROR failed (the
+     * peer rejected it, timed out or is unreachable; last_error() says
+     * which).  NULL for a backend whose connect() completes at once.
+     */
+    ngx_int_t (*connect_state)(ngx_media_srt_session_t *session);
+    unsigned ipv6_caller:1;
 } ngx_media_srt_ops_t;
 
 extern ngx_media_srt_ops_t ngx_media_srt_haivision_ops;
@@ -267,7 +283,10 @@ ngx_int_t ngx_media_srt_session_cryptomode(ngx_media_srt_session_t *session);
 ngx_int_t ngx_media_srt_session_recv(ngx_media_srt_session_t *session,
     u_char *buf, size_t cap, ngx_msec_t timeout_ms);
 
-/* caller side: connects to a destination, optionally announcing a stream id */
+/*
+ * caller side: starts connecting to a destination, optionally announcing a
+ * stream id; the session may still be connecting when it is returned
+ */
 ngx_media_srt_session_t *ngx_media_srt_connect(const u_char *host,
     ngx_uint_t port, const u_char *streamid, size_t streamid_len,
     ngx_msec_t timeout_ms, const ngx_media_srt_params_t *params,
@@ -280,6 +299,9 @@ ngx_media_srt_session_t *ngx_media_srt_connect_shared(const u_char *host,
     ngx_uint_t port, const u_char *streamid, size_t streamid_len,
     ngx_msec_t timeout_ms, const ngx_media_srt_params_t *params,
     ngx_uint_t group, ngx_log_t *log);
+/* NGX_OK connected, NGX_AGAIN still connecting, NGX_ERROR failed */
+ngx_int_t ngx_media_srt_session_connect_state(
+    ngx_media_srt_session_t *session);
 ngx_int_t ngx_media_srt_session_send(ngx_media_srt_session_t *session,
     const u_char *buf, size_t len, ngx_msec_t timeout_ms);
 void ngx_media_srt_session_stats(ngx_media_srt_session_t *session,

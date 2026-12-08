@@ -1,6 +1,6 @@
 #include "ngx_media_http.h"
 
-#include <ares.h>
+#include "ngx_media_dns.h"
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <arpa/inet.h>
@@ -21,7 +21,6 @@
 #define NGX_MEDIA_HTTP_RESPONSE_MAX   (1024 * 1024)
 #define NGX_MEDIA_HTTP_TIMEOUT_MS     10000
 #define NGX_MEDIA_HTTP_CANCEL_MS      50
-#define NGX_MEDIA_HTTP_DNS_SOCKETS    16
 
 #define NGX_MEDIA_HTTP_LOG(level, log, ...)                                   \
     do {                                                                      \
@@ -42,13 +41,10 @@ typedef struct {
 } ngx_media_http_reader_t;
 
 typedef struct {
-    struct pollfd          sockets[NGX_MEDIA_HTTP_DNS_SOCKETS];
     struct ares_addrinfo  *result;
     int                    done, failed;
 } ngx_media_http_dns_t;
 
-static pthread_once_t ngx_media_http_dns_once = PTHREAD_ONCE_INIT;
-static int ngx_media_http_dns_init_status;
 
 static uint64_t
 ngx_media_http_now_ns(void)
@@ -192,37 +188,6 @@ ngx_media_http_split(const ngx_str_t *url, ngx_str_t *host, ngx_int_t *port,
 }
 
 static void
-ngx_media_http_dns_init(void)
-{
-    /* Process-wide initialization only; channels and queries are owner-local.
-     * No resolver/event threads are enabled, including during cancellation. */
-    ngx_media_http_dns_init_status = ares_library_init(ARES_LIB_INIT_ALL);
-}
-
-static void
-ngx_media_http_dns_socket(void *data, ares_socket_t fd, int rd, int wr)
-{
-    ngx_media_http_dns_t *dns = data;
-    size_t i, slot = NGX_MEDIA_HTTP_DNS_SOCKETS;
-
-    for (i = 0; i < NGX_MEDIA_HTTP_DNS_SOCKETS; i++) {
-        if (dns->sockets[i].fd == fd) {
-            slot = i;
-            break;
-        }
-        if (dns->sockets[i].fd == -1) {
-            slot = i;
-        }
-    }
-    if (slot == NGX_MEDIA_HTTP_DNS_SOCKETS) {
-        dns->failed = 1;
-        return;
-    }
-    dns->sockets[slot].fd = (rd || wr) ? fd : -1;
-    dns->sockets[slot].events = (rd ? POLLIN : 0) | (wr ? POLLOUT : 0);
-}
-
-static void
 ngx_media_http_dns_result(void *data, int status, int timeouts,
     struct ares_addrinfo *result)
 {
@@ -238,18 +203,13 @@ static ngx_int_t
 ngx_media_http_connect(ngx_media_http_operation_t *op, const ngx_str_t *host,
     ngx_int_t port)
 {
-    ares_channel channel;
-    struct ares_options options;
-    struct ares_addrinfo_hints hints;
+    ngx_media_dns_t resolver;
     struct ares_addrinfo_node *rp;
     ngx_media_http_dns_t dns;
     ngx_media_http_operation_t attempt;
     uint64_t now;
     size_t addresses;
-    struct pollfd ready[NGX_MEDIA_HTTP_DNS_SOCKETS];
-    char host_z[256], port_z[8];
-    struct timeval limit, tv, *wait;
-    size_t i;
+    char host_z[256];
     int rc, err;
     socklen_t errlen;
     ngx_int_t ms;
@@ -257,67 +217,22 @@ ngx_media_http_connect(ngx_media_http_operation_t *op, const ngx_str_t *host,
     if (ngx_media_http_remaining(op) < 0) {
         return NGX_ERROR;
     }
-    (void) pthread_once(&ngx_media_http_dns_once, ngx_media_http_dns_init);
-    if (ngx_media_http_dns_init_status != ARES_SUCCESS) {
+    if (ngx_media_dns_open(&resolver, 0) != ARES_SUCCESS) {
         return NGX_ERROR;
     }
     ngx_memzero(&dns, sizeof(dns));
-    for (i = 0; i < NGX_MEDIA_HTTP_DNS_SOCKETS; i++) {
-        dns.sockets[i].fd = -1;
-    }
-    ngx_memzero(&options, sizeof(options));
-    options.sock_state_cb = ngx_media_http_dns_socket;
-    options.sock_state_cb_data = &dns;
-    if (ares_init_options(&channel, &options, ARES_OPT_SOCK_STATE_CB)
-        != ARES_SUCCESS)
-    {
-        return NGX_ERROR;
-    }
     ngx_memcpy(host_z, host->data, host->len);
     host_z[host->len] = '\0';
-    (void) snprintf(port_z, sizeof(port_z), "%d", (int) port);
-    ngx_memzero(&hints, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_flags = ARES_AI_NUMERICSERV | ARES_AI_NOSORT;
-    ares_getaddrinfo(channel, host_z, port_z, &hints,
-                     ngx_media_http_dns_result, &dns);
+    ngx_media_dns_lookup(&resolver, host_z, (ngx_uint_t) port, AF_UNSPEC,
+                         SOCK_STREAM, ngx_media_http_dns_result, &dns);
     while (!dns.done && !dns.failed) {
         ms = ngx_media_http_remaining(op);
-        if (ms < 0) {
+        if (ms < 0 || ngx_media_dns_poll(&resolver, (int) ms, -1) != NGX_OK) {
             dns.failed = 1;
-            break;
-        }
-        limit.tv_sec = 0;
-        limit.tv_usec = ms * 1000;
-        wait = ares_timeout(channel, &limit, &tv);
-        ms = (ngx_int_t) (wait->tv_sec * 1000 + (wait->tv_usec + 999) / 1000);
-        ngx_memcpy(ready, dns.sockets, sizeof(ready));
-        rc = poll(ready, NGX_MEDIA_HTTP_DNS_SOCKETS, (int) ms);
-        if (rc < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            dns.failed = 1;
-            break;
-        }
-        if (rc == 0) {
-            ares_process_fd(channel, ARES_SOCKET_BAD, ARES_SOCKET_BAD);
-        } else {
-            for (i = 0; i < NGX_MEDIA_HTTP_DNS_SOCKETS && !dns.done; i++) {
-                if (ready[i].revents != 0) {
-                    ares_process_fd(channel,
-                        (ready[i].revents & (POLLIN | POLLERR | POLLHUP))
-                            ? ready[i].fd : ARES_SOCKET_BAD,
-                        (ready[i].revents & POLLOUT)
-                            ? ready[i].fd : ARES_SOCKET_BAD);
-                }
-            }
         }
     }
     /* Cancellation callbacks finish synchronously before stack storage dies. */
-    ares_cancel(channel);
-    ares_destroy(channel);
+    ares_destroy(resolver.channel);
     if (!dns.failed && dns.result != NULL) {
         addresses = 0;
         for (rp = dns.result->nodes; rp != NULL; rp = rp->ai_next) {

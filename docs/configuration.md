@@ -379,6 +379,9 @@ Queue overrun drops bursts and resynchronizes at the next keyframe; a slow
 destination does not stall the program.  The optional stream id is announced
 to the destination.
 
+Use `relay.example.net:9100` for a hostname or `[2001:db8::1]:9100` for
+an IPv6 literal. This applies to destinations, not listener addresses.
+
 ### `media_srt_crypto <passphrase> [ctr|gcm] [0|16|24|32] [on|off];`
 
 Enables SRT encryption.  The passphrase must be 10..79 characters (the library's
