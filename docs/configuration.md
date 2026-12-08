@@ -426,7 +426,8 @@ that would provide it.
 ### `media_rtmp_listen <host:port>;`
 
 Accepts RTMP publishers (handshake, AMF0 command channel, FLV tags) and serves
-RTMP play requests for programs that exist.
+RTMP play requests on the program's owner worker. On another worker, playback
+returns `NetStream.Play.StreamNotFound` without routing the session.
 
 Every worker opens the listener on the same address with `SO_REUSEPORT`, so the
 kernel hashes each arriving connection onto one of them rather than funnelling
