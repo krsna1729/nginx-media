@@ -854,8 +854,10 @@ test_connecting_removal_owns_strings_and_model(void)
 #define STALLED_MAX  8
 
 static pthread_mutex_t           stalled_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t            stalled_cond = PTHREAD_COND_INITIALIZER;
 static ngx_media_srt_session_t  *stalled[STALLED_MAX];
 static ngx_uint_t                stalled_connects, stalled_closes;
+static int                       stalled_hold, stalled_closing, stalled_removed;
 
 static ngx_uint_t
 stalled_find(ngx_media_srt_session_t *session)
@@ -922,12 +924,26 @@ stalling_close(ngx_media_srt_session_t *session)
     (void) pthread_mutex_lock(&stalled_lock);
     slot = stalled_find(session);
     if (slot < STALLED_MAX) {
+        stalled_closing = 1;
+        while (stalled_hold) {
+            (void) pthread_cond_wait(&stalled_cond, &stalled_lock);
+        }
         stalled[slot] = NULL;
         stalled_closes++;
     }
     (void) pthread_mutex_unlock(&stalled_lock);
 
     ngx_media_srt_udp_ops.session_close(session);
+}
+
+static void *
+remove_stalled(void *data)
+{
+    ngx_media_srt_outputs_remove(data, 1);
+    (void) pthread_mutex_lock(&stalled_lock);
+    stalled_removed = 1;
+    (void) pthread_mutex_unlock(&stalled_lock);
+    return NULL;
 }
 
 static uint64_t
@@ -963,13 +979,19 @@ test_dead_destination_does_not_stall_its_lane(void)
     ngx_uint_t                    i, n, connects = 0;
     uint64_t                      start, now, mate_connected = 0,
                                   mate_sent = 0, dead_failed = 0;
+    uint64_t                      sent_before_close = 0;
+    pthread_t                     remover;
+    int                           removing = 0, released = 0;
+    int                           closing, removed, sent_while_closing = 0;
 
-    TEST_CASE("a destination that never connects does not stall its lane");
+    TEST_CASE("pending connect and stalled close do not block sends or removal");
 
     ops.connect_shared = stalling_connect;
     ops.connect_state = stalling_state;
     ops.session_close = stalling_close;
     stalled_connects = stalled_closes = 0;
+    stalled_hold = 1;
+    stalled_closing = stalled_removed = 0;
     ngx_media_srt_set_backend(&ops);
 
     listener = ngx_media_srt_listen((const u_char *) "127.0.0.1", 24593, NULL,
@@ -993,12 +1015,13 @@ test_dead_destination_does_not_stall_its_lane(void)
                                                    NULL), NGX_OK);
     start = test_now_ms();
 
-    /* slot 0 is dead; slot 16 is its lane-mate; 1-15 fill the other lanes */
+    /* Slots 0 and 16 share a lane. Slot 1 is removed before its timeout. */
     for (i = 0; i < total; i++) {
-        conf.streamid.len = (i == 0)
+        conf.streamid.len = (i <= 1)
             ? 4 : (size_t) snprintf((char *) ids[i], sizeof(ids[i]), "d%lu",
                                     (unsigned long) i);
-        conf.streamid.data = (i == 0) ? (u_char *) "dead" : ids[i];
+        conf.streamid.data = (i <= 1) ? (u_char *) "dead" : ids[i];
+        conf.connect_timeout = i == 1 ? 2000 : 400;
         TEST_ASSERT_EQ_INT(ngx_media_srt_outputs_add(outs, &conf, NULL, NULL),
                            NGX_OK);
     }
@@ -1035,13 +1058,46 @@ test_dead_destination_does_not_stall_its_lane(void)
 
         (void) pthread_mutex_lock(&stalled_lock);
         connects = stalled_connects;
+        closing = stalled_closing;
+        removed = stalled_removed;
         (void) pthread_mutex_unlock(&stalled_lock);
 
-        if (dead_failed != 0 && connects >= 2 && mate_sent != 0) {
+        if (closing && !released) {
+            n = ngx_media_srt_outputs_stats_get(outs, stats,
+                                                NGX_MEDIA_SRT_EGRESS_SHARDS);
+            if (!removing) {
+                sent_before_close = n > 0 ? stats[0].sent_bytes : 0;
+                removing = pthread_create(&remover, NULL, remove_stalled, outs) == 0;
+            } else if (n > 0 && stats[0].sent_bytes > sent_before_close) {
+                sent_while_closing = 1;
+            }
+            (void) ngx_media_srt_outputs_push(outs, &conf.application,
+                                              &conf.stream, 1, 1, b, 1316, 1);
+            if ((removed && sent_while_closing) || now - start >= 1200) {
+                CHECK(removed, "removal returned during the stalled close");
+                CHECK(sent_while_closing, "lane-mate delivered during the stalled close");
+                (void) pthread_mutex_lock(&stalled_lock);
+                stalled_hold = 0;
+                (void) pthread_cond_broadcast(&stalled_cond);
+                (void) pthread_mutex_unlock(&stalled_lock);
+                released = 1;
+            }
+        }
+
+        if (released && dead_failed != 0 && connects >= 3 && mate_sent != 0) {
             break;
         }
 
         (void) nanosleep(&(struct timespec) { 0, 5 * 1000 * 1000 }, NULL);
+    }
+
+    CHECK(released, "the timeout dispatched the pending session's close");
+    (void) pthread_mutex_lock(&stalled_lock);
+    stalled_hold = 0;
+    (void) pthread_cond_broadcast(&stalled_cond);
+    (void) pthread_mutex_unlock(&stalled_lock);
+    if (removing) {
+        (void) pthread_join(remover, NULL);
     }
 
     ngx_media_buf_unref(b);
@@ -1056,7 +1112,7 @@ test_dead_destination_does_not_stall_its_lane(void)
     CHECK(dead_failed >= 350 && dead_failed < 1500,
           "the dead attempt failed at connect_timeout (400 ms): %llu ms",
           (unsigned long long) dead_failed);
-    CHECK(connects >= 2, "the dead destination was retried: %lu attempts",
+    CHECK(connects >= 3, "the timed-out destination was retried: %lu attempts",
           (unsigned long) connects);
 
     ngx_media_srt_outputs_stop(outs);

@@ -24,7 +24,7 @@ typedef struct {
 typedef struct ngx_media_dns_query_s ngx_media_dns_query_t;
 
 int ngx_media_dns_open(ngx_media_dns_t *dns, int egress);
-int ngx_media_dns_poll(ngx_media_dns_t *dns, int max_wait_ms, int wake_fd);
+int ngx_media_dns_poll(ngx_media_dns_t *dns, int max_wait_ms);
 void ngx_media_dns_lookup(ngx_media_dns_t *dns, const char *host,
     ngx_uint_t port, int family, int socktype, ares_addrinfo_callback cb,
     void *data);

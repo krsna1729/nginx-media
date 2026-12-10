@@ -54,6 +54,7 @@ typedef struct {
     ngx_media_srt_queue_t        queue;
     ngx_media_srt_session_t     *session;
     ngx_media_srt_session_t     *pending;  /* a connect still in progress */
+    ngx_media_srt_session_t     *closing;  /* pending close owned by reaper */
     ngx_media_dns_query_t       *dns;
     ngx_media_buf_t             *inflight_burst;
     pthread_mutex_t              mutex;
@@ -108,6 +109,13 @@ struct ngx_media_srt_outputs_s {
     pthread_rwlock_t                destinations_lock;
     ngx_media_srt_sender_t          shards[NGX_MEDIA_SRT_EGRESS_SHARDS];
     ngx_uint_t                      nthreads;
+    pthread_t                      reaper;
+    pthread_mutex_t                close_mutex;
+    pthread_cond_t                 close_cond;
+    ngx_media_srt_output_t         *close_queue[NGX_MEDIA_SRT_MAX_OUTPUTS];
+    ngx_uint_t                     close_head, close_count;
+    ngx_uint_t                     close_started;
+    ngx_uint_t                     close_stopping;
     ngx_atomic_t                  active_senders;
     uint64_t                        last_adapt_ns;
     ngx_uint_t                      cpu_sampled;
@@ -683,6 +691,57 @@ ngx_media_srt_out_dial(ngx_media_srt_outputs_t *outs,
         outs->log);
 }
 
+/* The destination keeps its slot until its abandoned handshake is closed.
+ * There is at most one pending/closing session per slot, so the queue cannot
+ * overflow even if the transport scheduler is stalled. */
+static void
+ngx_media_srt_out_defer_close(ngx_media_srt_outputs_t *outs,
+    ngx_media_srt_output_t *dest, ngx_media_srt_session_t *session)
+{
+    if (session == NULL) {
+        return;
+    }
+    dest->closing = session;
+    (void) pthread_mutex_lock(&outs->close_mutex);
+    outs->close_queue[(outs->close_head + outs->close_count)
+                      % NGX_MEDIA_SRT_MAX_OUTPUTS] = dest;
+    outs->close_count++;
+    (void) pthread_cond_signal(&outs->close_cond);
+    (void) pthread_mutex_unlock(&outs->close_mutex);
+}
+
+static void *
+ngx_media_srt_out_reap(void *data)
+{
+    ngx_media_srt_outputs_t *outs = data;
+    ngx_media_srt_output_t *dest;
+
+    (void) prctl(PR_SET_NAME, "srt-reaper", 0, 0, 0);
+    (void) pthread_mutex_lock(&outs->close_mutex);
+    for ( ;; ) {
+        while (outs->close_count == 0 && !outs->close_stopping) {
+            (void) pthread_cond_wait(&outs->close_cond, &outs->close_mutex);
+        }
+        if (outs->close_count == 0) {
+            break;
+        }
+        dest = outs->close_queue[outs->close_head];
+        outs->close_head = (outs->close_head + 1) % NGX_MEDIA_SRT_MAX_OUTPUTS;
+        outs->close_count--;
+        (void) pthread_mutex_unlock(&outs->close_mutex);
+
+        ngx_media_srt_session_close(dest->closing);
+        (void) pthread_mutex_lock(&dest->mutex);
+        dest->closing = NULL;
+        (void) pthread_mutex_unlock(&dest->mutex);
+        ngx_media_srt_out_wake_lane(outs, dest->shard);
+
+        (void) pthread_mutex_lock(&outs->close_mutex);
+    }
+    (void) pthread_mutex_unlock(&outs->close_mutex);
+    return NULL;
+}
+
 /*
  * Advances the destination's connection by one nonblocking step.  Entered
  * with dest->mutex held and no session; returns with it released, and
@@ -708,7 +767,7 @@ ngx_media_srt_out_connect(ngx_media_srt_outputs_t *outs,
     ngx_uint_t                   started, choice;
     ngx_int_t                    rc;
 
-    if (dest->retry_at > now) {
+    if (dest->closing != NULL || dest->retry_at > now) {
         (void) pthread_mutex_unlock(&dest->mutex);
         return 0;
     }
@@ -751,11 +810,9 @@ ngx_media_srt_out_connect(ngx_media_srt_outputs_t *outs,
         dest->conf.model = NULL;
         dest->pending = NULL;
         dest->dns = NULL;
+        ngx_media_srt_out_defer_close(outs, dest, pending);
         (void) pthread_mutex_unlock(&dest->mutex);
         ngx_media_dns_release(dns);
-        if (pending != NULL) {
-            ngx_media_srt_session_close(pending);
-        }
         ngx_free(strings);
         ngx_media_destination_release(model);
         return 1;
@@ -776,11 +833,9 @@ ngx_media_srt_out_connect(ngx_media_srt_outputs_t *outs,
     if (rc != NGX_OK) {
         dest->transport_errors++;
         dest->retry_at = now + NGX_MEDIA_SRT_DEST_RETRY;
+        ngx_media_srt_out_defer_close(outs, dest, pending);
         (void) pthread_mutex_unlock(&dest->mutex);
         ngx_media_dns_release(dns);
-        if (pending != NULL) {
-            ngx_media_srt_session_close(pending);
-        }
         ngx_media_srt_out_report(outs, index, NGX_MEDIA_SRT_OUT_EVENT_FAILED);
         return 1;
     }
@@ -1106,6 +1161,8 @@ ngx_media_srt_outputs_start(ngx_media_srt_outputs_t **out,
 
     (void) pthread_mutex_init(&outs->events_mutex, NULL);
     (void) pthread_rwlock_init(&outs->destinations_lock, NULL);
+    (void) pthread_mutex_init(&outs->close_mutex, NULL);
+    (void) pthread_cond_init(&outs->close_cond, NULL);
     outs->active_senders = ngx_media_egress_manager_fixed_workers(
                                NGX_MEDIA_EGRESS_ENGINE_SRT_SHARD);
     if (outs->active_senders == 0) {
@@ -1150,6 +1207,10 @@ ngx_media_srt_outputs_start(ngx_media_srt_outputs_t **out,
     if (outs->notify_fd < 0) {
         goto failed;
     }
+    if (pthread_create(&outs->reaper, NULL, ngx_media_srt_out_reap, outs) != 0) {
+        goto failed;
+    }
+    outs->close_started = 1;
 
     for (i = 0; i < NGX_MEDIA_SRT_EGRESS_SHARDS; i++) {
         sender = &outs->shards[i];
@@ -1335,6 +1396,7 @@ ngx_media_srt_outputs_add(ngx_media_srt_outputs_t *outs,
         (void) pthread_mutex_lock(&dest->mutex);
         if (!dest->used && !dest->sending && !dest->connecting
             && dest->session == NULL && dest->pending == NULL
+            && dest->closing == NULL
             && dest->inflight_burst == NULL)
         {
             break;
@@ -1421,7 +1483,6 @@ ngx_media_srt_outputs_remove(ngx_media_srt_outputs_t *outs, ngx_uint_t index)
 {
     ngx_media_srt_output_t  *dest;
     ngx_uint_t              j;
-    ngx_media_srt_session_t *pending = NULL;
     ngx_media_dns_query_t   *dns = NULL;
     ngx_media_destination_t *model = NULL;
     u_char                 *strings = NULL;
@@ -1460,9 +1521,8 @@ ngx_media_srt_outputs_remove(ngx_media_srt_outputs_t *outs, ngx_uint_t index)
         dest->session = NULL;
     }
 
-    /* a lane thread inside a connect step closes its own attempt */
     if (!dest->connecting) {
-        pending = dest->pending;
+        ngx_media_srt_out_defer_close(outs, dest, dest->pending);
         dest->pending = NULL;
         dns = dest->dns;
         dest->dns = NULL;
@@ -1489,9 +1549,6 @@ ngx_media_srt_outputs_remove(ngx_media_srt_outputs_t *outs, ngx_uint_t index)
     (void) pthread_mutex_unlock(&dest->mutex);
     (void) pthread_rwlock_unlock(&outs->destinations_lock);
     ngx_media_dns_release(dns);
-    if (pending != NULL) {
-        ngx_media_srt_session_close(pending);
-    }
     ngx_free(strings);
     ngx_media_destination_release(model);
 
@@ -1521,6 +1578,10 @@ ngx_media_srt_outputs_stop(ngx_media_srt_outputs_t *outs)
         dest->used = 0;
         dest->epoch++;
         ngx_media_srt_lane_remove_slot(&outs->shards[dest->shard], i);
+        if (!dest->connecting) {
+            ngx_media_srt_out_defer_close(outs, dest, dest->pending);
+            dest->pending = NULL;
+        }
         if (dest->session != NULL) {
             ngx_media_srt_session_shutdown(dest->session);
         }
@@ -1535,6 +1596,13 @@ ngx_media_srt_outputs_stop(ngx_media_srt_outputs_t *outs)
         (void) pthread_join(outs->shards[i].thread, NULL);
     }
     outs->nthreads = 0;
+    if (outs->close_started) {
+        (void) pthread_mutex_lock(&outs->close_mutex);
+        outs->close_stopping = 1;
+        (void) pthread_cond_signal(&outs->close_cond);
+        (void) pthread_mutex_unlock(&outs->close_mutex);
+        (void) pthread_join(outs->reaper, NULL);
+    }
     ngx_media_egress_manager_engine_load(
         NGX_MEDIA_EGRESS_ENGINE_SRT_SHARD, 0, 0);
     for (i = 0; i < NGX_MEDIA_SRT_MAX_OUTPUTS; i++) {
@@ -1553,10 +1621,6 @@ ngx_media_srt_outputs_stop(ngx_media_srt_outputs_t *outs)
         if (dest->session != NULL) {
             ngx_media_srt_session_close(dest->session);
             dest->session = NULL;
-        }
-        if (dest->pending != NULL) {
-            ngx_media_srt_session_close(dest->pending);
-            dest->pending = NULL;
         }
         ngx_media_dns_release(dest->dns);
         if (dest->inflight_burst != NULL) {
@@ -1577,6 +1641,8 @@ ngx_media_srt_outputs_stop(ngx_media_srt_outputs_t *outs)
     }
 
     (void) pthread_rwlock_destroy(&outs->destinations_lock);
+    (void) pthread_cond_destroy(&outs->close_cond);
+    (void) pthread_mutex_destroy(&outs->close_mutex);
 
     if (outs->notify_fd >= 0) {
         (void) close(outs->notify_fd);

@@ -227,7 +227,7 @@ ngx_media_http_connect(ngx_media_http_operation_t *op, const ngx_str_t *host,
                          SOCK_STREAM, ngx_media_http_dns_result, &dns);
     while (!dns.done && !dns.failed) {
         ms = ngx_media_http_remaining(op);
-        if (ms < 0 || ngx_media_dns_poll(&resolver, (int) ms, -1) != NGX_OK) {
+        if (ms < 0 || ngx_media_dns_poll(&resolver, (int) ms) != NGX_OK) {
             dns.failed = 1;
         }
     }

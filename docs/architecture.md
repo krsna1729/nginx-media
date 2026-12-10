@@ -51,7 +51,8 @@ back to a worker through an eventfd rather than touching worker state directly:
 |---|---|---|
 | SRT ingest | `ngx_media_srt_ingest.c` | a bounded raw-TS queue plus an eventfd |
 | SRT egress shards (16 stable lanes, adaptive active senders) | `ngx_media_srt_output.c` | a bounded shard-feed queue and per-destination queues |
-| SRT and RTMP destination DNS (one per worker) | `ngx_media_dns.c` | a bounded request queue and per-query result |
+| SRT pending-close reaper (one per worker) | `ngx_media_srt_output.c` | a bounded queue, one abandoned handshake per output slot |
+| SRT and RTMP destination DNS (one per worker) | `ngx_media_dns.c` | a bounded request queue and 64 independently cancellable lookup slots |
 | Recording writer | `ngx_media_record.c` | a work queue |
 | HLS ingest reader (one per ingest source) | `ngx_media_hls_ingest.c` | publishes frames through the stream's publish path |
 | HLS pull reader (one per pull source) | `ngx_media_hls_pull.c` | publishes frames through the stream's publish path |

@@ -42,8 +42,9 @@ int ares_init_options(ares_channel *channel, const struct ares_options *options,
 '''
 
 
-def answer_dns(server, recovered, ready, stop):
+def answer_dns(server, recovered, ready, rotated, stop):
     server.settimeout(0.1)
+    queries = {}
     while not stop.is_set():
         try:
             data, sender = server.recvfrom(2048)
@@ -60,17 +61,29 @@ def answer_dns(server, recovered, ready, stop):
         if labels[0] == "silent":
             ready.set()
             continue
-        answers = b""
+        answers = []
         flags = 0x8180
         if labels[0].endswith("-retry") and not recovered.is_set():
             flags |= 3  # NXDOMAIN
+        elif qtype == 1 and labels[0].endswith("-rotate"):
+            name = labels[0]
+            count = queries.get(name, 0)
+            queries[name] = count + 1
+            if count > 0:
+                rotated[name].set()
+            # Dead first, then last: a retry using a raw positional index
+            # selects the same dead address on both answers indefinitely.
+            addresses = ["127.0.0.0", "127.0.0.1"]
+            if count % 2:
+                addresses.reverse()
+            answers = [socket.inet_aton(address) for address in addresses]
         elif qtype == 1 and labels[0] != "ipv6":
-            answers = socket.inet_aton("127.0.0.1")
+            answers = [socket.inet_aton("127.0.0.1")]
         elif qtype == 28 and labels[0] == "ipv6":
-            answers = socket.inet_pton(socket.AF_INET6, "::1")
-        response = data[:2] + struct.pack("!HHHHH", flags, 1, bool(answers), 0, 0) + question
-        if answers:
-            response += b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, 300, len(answers)) + answers
+            answers = [socket.inet_pton(socket.AF_INET6, "::1")]
+        response = data[:2] + struct.pack("!HHHHH", flags, 1, len(answers), 0, 0) + question
+        for answer in answers:
+            response += b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, 300, len(answer)) + answer
         server.sendto(response, sender)
 
 
@@ -97,7 +110,9 @@ http {{ server {{ listen 127.0.0.1:{http_port}; location /media/api/ {{ media_ap
                     f"-DDNS_PORT={resolver.getsockname()[1]}", "-x", "c", "-", "-ldl",
                     "-o", str(preload)], input=DNS_OVERRIDE, text=True, check=True)
     recovered, ready, stop = threading.Event(), threading.Event(), threading.Event()
-    dns_thread = threading.Thread(target=answer_dns, args=(resolver, recovered, ready, stop))
+    rotated = {name: threading.Event() for name in ("srt-rotate", "rtmp-rotate")}
+    dns_thread = threading.Thread(target=answer_dns,
+                                  args=(resolver, recovered, ready, rotated, stop))
     dns_thread.start()
     with (run / "nginx.out").open("w") as out:
         try:
@@ -105,7 +120,7 @@ http {{ server {{ listen 127.0.0.1:{http_port}; location /media/api/ {{ media_ap
                                      stdout=out, stderr=out,
                                      env={**os.environ, "LD_PRELOAD": str(preload)})
             try:
-                check_destinations(run, rtmp, srt, http_port, recovered, ready)
+                check_destinations(run, rtmp, srt, http_port, recovered, ready, rotated)
             finally:
                 nginx.terminate()
                 try:
@@ -118,7 +133,7 @@ http {{ server {{ listen 127.0.0.1:{http_port}; location /media/api/ {{ media_ap
             dns_thread.join()
 
 
-def check_destinations(run, rtmp, srt, http_port, recovered, ready):
+def check_destinations(run, rtmp, srt, http_port, recovered, ready, rotated):
     def request(path, body):
         with closing(http.client.HTTPConnection("127.0.0.1", http_port, timeout=2)) as conn:
             conn.request("POST", "/media/api/v1" + path, json.dumps(body),
@@ -198,6 +213,15 @@ def check_destinations(run, rtmp, srt, http_port, recovered, ready):
                 sink.kill()
                 sink.wait(timeout=2)
     print("SRT connects to an IPv6-only listener through an AAAA-only name")
+
+    add("srt", "srt-rotate", "srt-rotate.example.test", srt)
+    add("rtmp", "rtmp-rotate", "rtmp-rotate.example.test", rtmp)
+    wait("srt output 4 not connected")
+    for name, event in rotated.items():
+        assert event.wait(4), f"{name} did not query DNS again after its failed connection"
+    wait("srt source open live/srt-rotate")
+    wait("rtmp publisher stream=live/rtmp-rotate")
+    print("Fresh DNS lookups reach the healthy address despite alternating answer order")
 
 
 def main():

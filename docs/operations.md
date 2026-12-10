@@ -44,9 +44,12 @@ only. Scoped IPv6 literals such as `fe80::1%eth0` are not supported.
 Numeric destinations skip DNS. Hostnames use the system resolver configuration
 and hosts file through c-ares, not the NGINX `resolver` directive. Each
 connection attempt resolves again. When an answer contains several addresses,
-attempts advance through them one at a time; there are no parallel dials.
-A lookup failure or connection timeout retries after one second. Neither a
-slow lookup nor a pending SRT handshake holds up other destinations.
+attempts advance through them in a consistent order even when DNS changes
+the record order; there are no parallel dials.
+A lookup failure or connection timeout retries after one second. Cancelling
+a lookup frees its capacity without interrupting other lookups. A cancelled
+SRT handshake is closed off the sender lane; it keeps its output slot until
+that close finishes, but other destinations continue sending.
 
 RTMP playback is served by the program's owner worker. A play request reaching
 another worker gets `NetStream.Play.StreamNotFound` instead of starting a

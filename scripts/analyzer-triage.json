@@ -1,6 +1,13 @@
 [
   {
     "lane": "gcc",
+    "fingerprint": "688b6a4033680a1231ba7df8e7301659553fcdb16c718d1ecae0d9cb1ffaefd4",
+    "reason": "GCC16 assumes the queue head is still the query ngx_media_dns_fill just completed. ngx_media_dns_take unlinks the head under ngx_media_dns_lock before returning it, so a taken query is never reachable from ngx_media_dns_queue; complete/unref can free it only after that unlink. release frees only a still-queued query after unlinking it under the same lock. The next take therefore reads a different live node or the sentinel. Exercised by the egress DNS cancellation unit test under ASan.",
+    "owner": "nginx-media maintainers",
+    "expires": "2027-01-31"
+  },
+  {
+    "lane": "gcc",
     "fingerprint": "a35913ee37ca1ace9e62cf59584605ec99a40f8a2b4123714dbdea6f02fea307",
     "reason": "GCC16 loses the checked-bit/PID-cache correlation in runtime.c:2435-2451. checked starts zero; a peer cache entry is written before its bit is set, and any set bit implies an earlier write in this visit. route.c:214-221 derives peer from a live endpoint index below the validated <=64 worker count; runtime.c:1754 preserves that index in the slot. No local cache/bit writes occur elsewhere. Native SIGKILL/respawn admission exercised this path; zeroing every cache entry would add work without fixing a reachable uninitialized read.",
     "owner": "nginx-media maintainers",
@@ -8,15 +15,15 @@
   },
   {
     "lane": "gcc",
-    "fingerprint": "e3099a7e9b32d5abb41b5c9696b2fd96e7be89d52291b88b6bb0efe651e74160",
-    "reason": "The raw GCC16 shutdown trace repeats an already-freed caller head. ngx_media_srt_haivision_session_close unlinks that exact head to session->next before freeing it. Caller/listener membership is immutable after wrapping; mux_release only decrements a locked counter and cannot free a wrapper. srt_close receives an integer handle, not the wrapper. Module teardown joins sender/ingest threads before backend traversal, so each shutdown iteration consumes a different live node or NULL.",
+    "fingerprint": "62d38e03ea421d012ee18e607fe64ed0383ce55d2720014498714e49765d92aa",
+    "reason": "The raw GCC16 shutdown trace repeats an already-freed caller head. ngx_media_srt_haivision_session_close unlinks that exact head to session->next before freeing it. Caller/listener membership is immutable after wrapping; mux_release only decrements a locked counter and cannot free a wrapper. srt_close receives an integer handle, not the wrapper. Module teardown joins sender, pending-close reaper and ingest threads before backend traversal, so each shutdown iteration consumes a different live node or NULL.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
   },
   {
     "lane": "gcc",
-    "fingerprint": "fde2f8df9da6955aaa258acfa7dd2ce1227ed22dad9102bef4d3d6eb70fc86dd",
-    "reason": "Same impossible repeated freed caller-head trace as the adjacent haivision session_close diagnostic. Unlink-before-free in ngx_media_srt_haivision_session_close excludes another visit to that node; session_shutdown never frees the wrapper. Sender close/removal/shutdown serialize ownership under dest->mutex, defer close while sending, and join all senders before remaining closes. Ingest owns accepted closes on its single joined thread. No concurrent caller traversal remains during backend shutdown.",
+    "fingerprint": "3ab6f48f8b36e0da311a4d587644d5d520bd3ce1160de0fb94a4e2a059ce42e8",
+    "reason": "Same impossible repeated freed caller-head trace as the adjacent haivision session_close diagnostic. Unlink-before-free in ngx_media_srt_haivision_session_close excludes another visit to that node; session_shutdown never frees the wrapper. Destination ownership serializes under dest->mutex, and teardown joins senders and the pending-close reaper before traversing the backend. Ingest owns accepted closes on its single joined thread. No concurrent caller traversal remains during backend shutdown.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
   },
@@ -43,8 +50,8 @@
   },
   {
     "lane": "gcc",
-    "fingerprint": "d58f42b94f98b6276269c58767d9cc98ffc0e2341d0d5d8f3cbde6f7e9113346",
-    "reason": "GCC16 assumes successful rtmp_writer_message yields nparts==0 when analyzing the other TU. rtmp_wire.c:917-1015 emits >=1 chunk header even for an empty message, so success always has >=1 part. queue_message allocates a non-NULL buffer/link for every part, returning on failure before publishing; pending_last/d->out_last and its buf are therefore non-NULL at line1007. Production writers use chunk_size4096/max_message16MiB with bounded queue/parts admission; all control/command/metadata/media callers share the writer postcondition.",
+    "fingerprint": "198eaa1dab405517d6ba1205b0ce7168a6c7d609b09a3ce3a5562939d561e047",
+    "reason": "GCC16 assumes successful rtmp_writer_message yields nparts==0 when analyzing the other TU. rtmp_wire.c:917-1015 emits >=1 chunk header even for an empty message, so success always has >=1 part. queue_message allocates a non-NULL buffer/link for every part, returning on failure before publishing; pending_last/d->out_last and its buf are therefore non-NULL. Production writers use chunk_size4096/max_message16MiB with bounded queue/parts admission; all control/command/metadata/media callers share the writer postcondition.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
   },
@@ -64,7 +71,7 @@
   },
   {
     "lane": "clang",
-    "fingerprint": "7f9c09fec481792f40960bf5ab979b3c51022e5b10d7ee24c2a46fc848ea30a9",
+    "fingerprint": "6ab6f5b5b3011eb43ae39945f64e3889e53c25c66aec18e45f2066444e3b537d",
     "reason": "The destination queue has the same successful external RTMP-writer postcondition as the module queue: nparts>=1, including header-only empty messages. Every part receives a checked buffer/link before pending_last is published. The diagnosed nparts==0 branch cannot follow writer success; allocation failures return before out_last publication. Production writer/footprint bounds keep admitted chunks and parts within fixed queue/ring capacity; no null fallback is needed.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
@@ -79,7 +86,7 @@
   },
   {
     "lane": "clang",
-    "fingerprint": "e4f4e2e13e798ed0c9bf7e3ba21165512e4bea6bb350616840df7c76ad933c43",
+    "fingerprint": "0e3b6f6c65293250dd2d9472821f23753c2301b4b5f5ceb62f9151e7a51986ac",
     "reason": "The exact response plist takes the first CRLF with have=0, writes line[0]=NUL, then impossibly assumes strlen(line)<13 is false and reads line[7]. strlen is zero on that path and short-circuits to error. In all successful line reads preceding bytes and the terminator are initialized; embedded NUL/LF and exhaustion are rejected, so strlen>=13 implies bytes0..12 were written. Existing HTTP/TLS malformed/short/empty response cases exercise these boundaries without blanket stack zeroing.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"

@@ -10,12 +10,15 @@
 #include <unistd.h>
 
 #define NGX_MEDIA_DNS_MAX_PENDING 4096
+#define NGX_MEDIA_DNS_MAX_ACTIVE  64
 
 struct ngx_media_dns_query_s {
-    ngx_media_dns_query_t  *next;
+    ngx_queue_t             queue;
     struct ares_addrinfo   *result;
     atomic_uint             refs;
     atomic_int              done;
+    atomic_int              abandoned;
+    unsigned                queued:1; /* under ngx_media_dns_lock */
     int                     status;
     int                     family;
     int                     socktype;
@@ -23,11 +26,16 @@ struct ngx_media_dns_query_s {
     char                    host[NGX_MEDIA_DNS_HOST_MAX + 1];
 };
 
+typedef struct {
+    ngx_media_dns_t         dns;
+    ngx_media_dns_query_t  *query;
+} ngx_media_dns_slot_t;
+
 static pthread_once_t ngx_media_dns_once = PTHREAD_ONCE_INIT;
 static int ngx_media_dns_init_status;
 static pthread_mutex_t ngx_media_dns_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t ngx_media_dns_thread;
-static ngx_media_dns_query_t *ngx_media_dns_head, *ngx_media_dns_tail;
+static ngx_queue_t ngx_media_dns_queue;
 static atomic_uint ngx_media_dns_pending;
 static int ngx_media_dns_fd = -1;
 static int ngx_media_dns_stopping;
@@ -107,42 +115,47 @@ ngx_media_dns_lookup(ngx_media_dns_t *dns, const char *host, ngx_uint_t port,
     ares_getaddrinfo(dns->channel, host, port_z, &hints, cb, data);
 }
 
-int
-ngx_media_dns_poll(ngx_media_dns_t *dns, int max_wait_ms, int wake_fd)
+static int
+ngx_media_dns_timeout(ngx_media_dns_t *dns, int max_wait_ms)
 {
-    struct pollfd ready[NGX_MEDIA_DNS_SOCKETS + 1];
     struct timeval limit, tv, *wait;
+
+    limit.tv_sec = max_wait_ms / 1000;
+    limit.tv_usec = (max_wait_ms % 1000) * 1000;
+    wait = ares_timeout(dns->channel, max_wait_ms >= 0 ? &limit : NULL, &tv);
+    return wait != NULL ? wait->tv_sec * 1000 + (wait->tv_usec + 999) / 1000 : -1;
+}
+
+static void
+ngx_media_dns_ready(ngx_media_dns_t *dns, int fd, short events)
+{
+    ares_process_fd(dns->channel,
+        (events & (POLLIN | POLLERR | POLLHUP | POLLNVAL))
+            ? fd : ARES_SOCKET_BAD,
+        (events & POLLOUT) ? fd : ARES_SOCKET_BAD);
+}
+
+int
+ngx_media_dns_poll(ngx_media_dns_t *dns, int max_wait_ms)
+{
+    struct pollfd ready[NGX_MEDIA_DNS_SOCKETS];
     size_t i;
-    int ms, rc;
-    uint64_t signal;
 
     if (dns->failed) {
         return NGX_ERROR;
     }
-    limit.tv_sec = max_wait_ms / 1000;
-    limit.tv_usec = (max_wait_ms % 1000) * 1000;
-    wait = ares_timeout(dns->channel, max_wait_ms >= 0 ? &limit : NULL, &tv);
-    ms = wait != NULL ? wait->tv_sec * 1000 + (wait->tv_usec + 999) / 1000 : -1;
-    ngx_memcpy(ready, dns->sockets, sizeof(dns->sockets));
-    ready[NGX_MEDIA_DNS_SOCKETS] = (struct pollfd) { .fd = wake_fd, .events = POLLIN };
-    rc = poll(ready, NGX_MEDIA_DNS_SOCKETS + 1, ms);
-    if (rc < 0) {
+    ngx_memcpy(ready, dns->sockets, sizeof(ready));
+    if (poll(ready, NGX_MEDIA_DNS_SOCKETS,
+             ngx_media_dns_timeout(dns, max_wait_ms)) < 0)
+    {
         return errno == EINTR ? NGX_OK : NGX_ERROR;
-    }
-    if (ready[NGX_MEDIA_DNS_SOCKETS].revents & POLLIN) {
-        do {
-            rc = read(wake_fd, &signal, sizeof(signal));
-        } while (rc < 0 && errno == EINTR);
     }
     for (i = 0; i < NGX_MEDIA_DNS_SOCKETS; i++) {
         if (ready[i].revents != 0 && dns->sockets[i].fd == ready[i].fd) {
-            ares_process_fd(dns->channel,
-                (ready[i].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))
-                    ? ready[i].fd : ARES_SOCKET_BAD,
-                (ready[i].revents & POLLOUT) ? ready[i].fd : ARES_SOCKET_BAD);
+            ngx_media_dns_ready(dns, ready[i].fd, ready[i].revents);
         }
     }
-    ares_process_fd(dns->channel, ARES_SOCKET_BAD, ARES_SOCKET_BAD);
+    ngx_media_dns_ready(dns, ARES_SOCKET_BAD, 0);
     return dns->failed ? NGX_ERROR : NGX_OK;
 }
 
@@ -186,88 +199,6 @@ ngx_media_dns_literal(const ngx_str_t *host, ngx_uint_t port,
            ? NGX_ERROR : NGX_DECLINED;
 }
 
-void
-ngx_media_dns_release(ngx_media_dns_query_t *q)
-{
-    if (q != NULL && atomic_fetch_sub(&q->refs, 1) == 1) {
-        if (q->result != NULL) {
-            ares_freeaddrinfo(q->result);
-        }
-        free(q);
-    }
-}
-
-static void
-ngx_media_dns_complete(void *data, int status, int timeouts,
-    struct ares_addrinfo *result)
-{
-    ngx_media_dns_query_t *q = data;
-
-    (void) timeouts;
-    q->status = status;
-    q->result = result;
-    atomic_store(&q->done, 1);
-    atomic_fetch_sub(&ngx_media_dns_pending, 1);
-    ngx_media_dns_release(q);
-}
-
-static void *
-ngx_media_dns_run(void *data)
-{
-    ngx_media_dns_t dns;
-    ngx_media_dns_query_t *q, *next;
-    int status, stopped, fd;
-
-    (void) data;
-    status = ngx_media_dns_open(&dns, 1);
-    for ( ;; ) {
-        (void) pthread_mutex_lock(&ngx_media_dns_lock);
-        q = ngx_media_dns_head;
-        ngx_media_dns_head = ngx_media_dns_tail = NULL;
-        stopped = ngx_media_dns_stopping;
-        fd = ngx_media_dns_fd;
-        (void) pthread_mutex_unlock(&ngx_media_dns_lock);
-
-        while (q != NULL) {
-            next = q->next;
-            if (status != ARES_SUCCESS || stopped || atomic_load(&q->refs) == 1) {
-                ngx_media_dns_complete(q, status != ARES_SUCCESS
-                                          ? status : ARES_ECANCELLED, 0, NULL);
-            } else {
-                ngx_media_dns_lookup(&dns, q->host, q->port, q->family,
-                                     q->socktype, ngx_media_dns_complete, q);
-            }
-            q = next;
-        }
-        if (stopped) {
-            break;
-        }
-        if (status == ARES_SUCCESS) {
-            if (ngx_media_dns_poll(&dns, -1, fd) == NGX_OK) {
-                continue;
-            }
-            ares_destroy(dns.channel);
-            status = ngx_media_dns_open(&dns, 1);
-        } else {
-            /* Retry initialization on the next submission, not in a loop. */
-            struct pollfd wake = { .fd = fd, .events = POLLIN };
-            uint64_t signal;
-            ssize_t n;
-
-            if (poll(&wake, 1, -1) > 0) {
-                do {
-                    n = read(fd, &signal, sizeof(signal));
-                } while (n < 0 && errno == EINTR);
-                status = ngx_media_dns_open(&dns, 1);
-            }
-        }
-    }
-    if (status == ARES_SUCCESS) {
-        ares_destroy(dns.channel);
-    }
-    return NULL;
-}
-
 /* The queue lock never covers allocation, resolver I/O, or a thread join. */
 static void
 ngx_media_dns_wake(void)
@@ -280,6 +211,286 @@ ngx_media_dns_wake(void)
     } while (n < 0 && errno == EINTR);
 }
 
+static void
+ngx_media_dns_unref(ngx_media_dns_query_t *q)
+{
+    if (atomic_fetch_sub(&q->refs, 1) == 1) {
+        if (q->result != NULL) {
+            ares_freeaddrinfo(q->result);
+        }
+        free(q);
+    }
+}
+
+static void
+ngx_media_dns_unqueue(ngx_media_dns_query_t *q)
+{
+    ngx_queue_remove(&q->queue);
+    q->queued = 0;
+}
+
+void
+ngx_media_dns_release(ngx_media_dns_query_t *q)
+{
+    if (q == NULL) {
+        return;
+    }
+    if (!atomic_load(&q->done)) {
+        (void) pthread_mutex_lock(&ngx_media_dns_lock);
+        if (q->queued) {
+            ngx_media_dns_unqueue(q);
+            atomic_fetch_sub(&ngx_media_dns_pending, 1);
+            (void) pthread_mutex_unlock(&ngx_media_dns_lock);
+            /* The worker never took the request; both refs are ours now. */
+            free(q);
+            return;
+        }
+        if (ngx_media_dns_fd >= 0 && !ngx_media_dns_stopping) {
+            atomic_store(&q->abandoned, 1);
+            ngx_media_dns_wake();
+        }
+        (void) pthread_mutex_unlock(&ngx_media_dns_lock);
+    }
+    ngx_media_dns_unref(q);
+}
+
+/* Order by address bytes, not response order or sockaddr padding. Both
+ * families in an addrinfo answer are returned with their matching types. */
+static int
+ngx_media_dns_compare(const struct ares_addrinfo_node *a,
+    const struct ares_addrinfo_node *b)
+{
+    if (a->ai_family != b->ai_family) {
+        return a->ai_family == AF_INET ? -1 : 1;
+    }
+    if (a->ai_family == AF_INET) {
+        return memcmp(&((const struct sockaddr_in *) a->ai_addr)->sin_addr,
+                      &((const struct sockaddr_in *) b->ai_addr)->sin_addr, 4);
+    }
+    return memcmp(&((const struct sockaddr_in6 *) a->ai_addr)->sin6_addr,
+                  &((const struct sockaddr_in6 *) b->ai_addr)->sin6_addr, 16);
+}
+
+static struct ares_addrinfo_node *
+ngx_media_dns_sort(struct ares_addrinfo_node *left)
+{
+    struct ares_addrinfo_node *middle, *right, *fast, *head, **tail = &head;
+
+    if (left == NULL || left->ai_next == NULL) {
+        return left;
+    }
+    middle = left;
+    fast = left->ai_next;
+    while (fast != NULL && fast->ai_next != NULL) {
+        middle = middle->ai_next;
+        fast = fast->ai_next->ai_next;
+    }
+    right = middle->ai_next;
+    middle->ai_next = NULL;
+    left = ngx_media_dns_sort(left);
+    right = ngx_media_dns_sort(right);
+    while (left != NULL && right != NULL) {
+        if (ngx_media_dns_compare(left, right) <= 0) {
+            *tail = left;
+            left = left->ai_next;
+        } else {
+            *tail = right;
+            right = right->ai_next;
+        }
+        tail = &(*tail)->ai_next;
+    }
+    *tail = left != NULL ? left : right;
+    return head;
+}
+
+static void
+ngx_media_dns_complete(ngx_media_dns_query_t *q, int status,
+    struct ares_addrinfo *result)
+{
+    if (result != NULL) {
+        result->nodes = ngx_media_dns_sort(result->nodes);
+    }
+    q->status = status;
+    q->result = result;
+    atomic_fetch_sub(&ngx_media_dns_pending, 1);
+    atomic_store(&q->done, 1);
+    ngx_media_dns_unref(q);
+}
+
+static void
+ngx_media_dns_answer(void *data, int status, int timeouts,
+    struct ares_addrinfo *result)
+{
+    ngx_media_dns_slot_t *slot = data;
+    ngx_media_dns_query_t *q = slot->query;
+
+    (void) timeouts;
+    slot->query = NULL;
+    ngx_media_dns_complete(q, status, result);
+}
+
+static ngx_media_dns_query_t *
+ngx_media_dns_take(int *stopping)
+{
+    ngx_media_dns_query_t *q = NULL;
+
+    (void) pthread_mutex_lock(&ngx_media_dns_lock);
+    *stopping = ngx_media_dns_stopping;
+    if (!ngx_queue_empty(&ngx_media_dns_queue)) {
+        q = ngx_queue_data(ngx_queue_head(&ngx_media_dns_queue),
+                           ngx_media_dns_query_t, queue);
+        ngx_media_dns_unqueue(q);
+    }
+    (void) pthread_mutex_unlock(&ngx_media_dns_lock);
+    return q;
+}
+
+/* A channel has only one addrinfo operation. c-ares cancellation is per
+ * channel, so abandoning one destination cannot cancel another's queries. */
+static int
+ngx_media_dns_fill(ngx_media_dns_slot_t *slot)
+{
+    ngx_media_dns_query_t *q;
+    int stopping, status;
+
+    if (slot->query != NULL && atomic_load(&slot->query->abandoned)) {
+        ares_cancel(slot->dns.channel);
+    }
+    if (slot->dns.failed) {
+        ares_destroy(slot->dns.channel);
+        slot->dns.channel = NULL;
+        slot->dns.failed = 0;
+    }
+    if (slot->query != NULL) {
+        return 0;
+    }
+    for ( ;; ) {
+        q = ngx_media_dns_take(&stopping);
+        if (stopping || q == NULL) {
+            if (q != NULL) {
+                ngx_media_dns_complete(q, ARES_ECANCELLED, NULL);
+            }
+            return stopping;
+        }
+
+        status = slot->dns.channel != NULL
+                 ? ARES_SUCCESS : ngx_media_dns_open(&slot->dns, 1);
+        if (status != ARES_SUCCESS) {
+            ngx_media_dns_complete(q, status, NULL);
+            continue;
+        }
+        if (atomic_load(&q->abandoned)) {
+            ngx_media_dns_complete(q, ARES_ECANCELLED, NULL);
+            continue;
+        }
+        slot->query = q;
+        ngx_media_dns_lookup(&slot->dns, q->host, q->port, q->family,
+                             q->socktype, ngx_media_dns_answer, slot);
+        return 0;
+    }
+}
+
+static void
+ngx_media_dns_wait(ngx_media_dns_slot_t *slots)
+{
+    struct pollfd ready[1 + NGX_MEDIA_DNS_MAX_ACTIVE * NGX_MEDIA_DNS_SOCKETS];
+    ngx_media_dns_slot_t *owner[sizeof(ready) / sizeof(ready[0])];
+    ngx_media_dns_t *dns;
+    uint64_t signal;
+    size_t i, j, count = 1;
+    int delay = -1;
+    ssize_t n;
+
+    ready[0] = (struct pollfd) { .fd = ngx_media_dns_fd, .events = POLLIN };
+    for (i = 0; i < NGX_MEDIA_DNS_MAX_ACTIVE; i++) {
+        if (slots[i].query == NULL) {
+            continue;
+        }
+        dns = &slots[i].dns;
+        delay = dns->failed ? 0 : ngx_media_dns_timeout(dns, delay);
+        for (j = 0; j < NGX_MEDIA_DNS_SOCKETS; j++) {
+            if (dns->sockets[j].fd >= 0) {
+                ready[count] = dns->sockets[j];
+                owner[count++] = &slots[i];
+            }
+        }
+    }
+    if (poll(ready, count, delay) < 0) {
+        if (errno != EINTR) {
+            for (i = 0; i < NGX_MEDIA_DNS_MAX_ACTIVE; i++) {
+                if (slots[i].query != NULL) {
+                    slots[i].dns.failed = 1;
+                }
+            }
+        }
+        return;
+    }
+    if (ready[0].revents & POLLIN) {
+        do {
+            n = read(ready[0].fd, &signal, sizeof(signal));
+        } while (n < 0 && errno == EINTR);
+    }
+    for (i = 1; i < count; i++) {
+        if (ready[i].revents != 0 && owner[i]->query != NULL) {
+            ngx_media_dns_ready(&owner[i]->dns, ready[i].fd, ready[i].revents);
+        }
+    }
+    for (i = 0; i < NGX_MEDIA_DNS_MAX_ACTIVE; i++) {
+        if (slots[i].query != NULL) {
+            ngx_media_dns_ready(&slots[i].dns, ARES_SOCKET_BAD, 0);
+        }
+    }
+}
+
+static void *
+ngx_media_dns_run(void *data)
+{
+    ngx_media_dns_slot_t slots[NGX_MEDIA_DNS_MAX_ACTIVE] = { 0 };
+    ngx_media_dns_query_t *q;
+    size_t i;
+    int stopping;
+
+    (void) data;
+    for ( ;; ) {
+        for (i = 0; i < NGX_MEDIA_DNS_MAX_ACTIVE; i++) {
+            if (ngx_media_dns_fill(&slots[i])) {
+                goto stop;
+            }
+        }
+        /* No idle slot may remain asleep while the queue has work. A hosts
+         * file hit can finish inline without a socket or timer to wake us. */
+        (void) pthread_mutex_lock(&ngx_media_dns_lock);
+        stopping = ngx_media_dns_stopping;
+        int queued = !ngx_queue_empty(&ngx_media_dns_queue);
+        (void) pthread_mutex_unlock(&ngx_media_dns_lock);
+        if (stopping) {
+            break;
+        }
+        if (queued) {
+            for (i = 0; i < NGX_MEDIA_DNS_MAX_ACTIVE; i++) {
+                if (slots[i].query == NULL) {
+                    break;
+                }
+            }
+            if (i != NGX_MEDIA_DNS_MAX_ACTIVE) {
+                continue;
+            }
+        }
+        ngx_media_dns_wait(slots);
+    }
+
+stop:
+    for (i = 0; i < NGX_MEDIA_DNS_MAX_ACTIVE; i++) {
+        if (slots[i].dns.channel != NULL) {
+            ares_destroy(slots[i].dns.channel);
+        }
+    }
+    while ((q = ngx_media_dns_take(&stopping)) != NULL) {
+        ngx_media_dns_complete(q, ARES_ECANCELLED, NULL);
+    }
+    return NULL;
+}
+
 ngx_int_t
 ngx_media_dns_start(void)
 {
@@ -287,6 +498,7 @@ ngx_media_dns_start(void)
     if (ngx_media_dns_fd < 0) {
         return NGX_ERROR;
     }
+    ngx_queue_init(&ngx_media_dns_queue);
     ngx_media_dns_stopping = 0;
     if (pthread_create(&ngx_media_dns_thread, NULL, ngx_media_dns_run, NULL) != 0) {
         (void) close(ngx_media_dns_fd);
@@ -328,6 +540,7 @@ ngx_media_dns_submit(const ngx_str_t *host, ngx_uint_t port, int family,
     q->socktype = socktype;
     atomic_init(&q->refs, 2);
     atomic_init(&q->done, 0);
+    atomic_init(&q->abandoned, 0);
     (void) pthread_mutex_lock(&ngx_media_dns_lock);
     if (ngx_media_dns_fd < 0 || ngx_media_dns_stopping
         || atomic_load(&ngx_media_dns_pending) >= NGX_MEDIA_DNS_MAX_PENDING)
@@ -337,13 +550,11 @@ ngx_media_dns_submit(const ngx_str_t *host, ngx_uint_t port, int family,
         return NULL;
     }
     atomic_fetch_add(&ngx_media_dns_pending, 1);
-    if (ngx_media_dns_tail != NULL) {
-        ngx_media_dns_tail->next = q;
-    } else {
-        ngx_media_dns_head = q;
+    q->queued = 1;
+    if (ngx_queue_empty(&ngx_media_dns_queue)) {
         ngx_media_dns_wake();
     }
-    ngx_media_dns_tail = q;
+    ngx_queue_insert_tail(&ngx_media_dns_queue, &q->queue);
     (void) pthread_mutex_unlock(&ngx_media_dns_lock);
     return q;
 }
