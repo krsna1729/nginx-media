@@ -8,8 +8,8 @@
   },
   {
     "lane": "gcc",
-    "fingerprint": "bca7c7988e905a1c7b65be16dca253f6322db617ff9ff68b72d93b988383638d",
-    "reason": "GCC16 loses the checked-bit/PID-cache correlation in runtime.c:2581-2597. checked starts zero; a peer cache entry is written before its bit is set, and any set bit implies an earlier write in this visit. route.c:214-221 derives peer from a live endpoint index below the validated <=64 worker count; runtime.c:1764 preserves that index in the slot. No local cache/bit writes occur elsewhere. Native SIGKILL/respawn admission exercised this path; zeroing every cache entry would add work without fixing a reachable uninitialized read.",
+    "fingerprint": "38ae7291933eaf1a06f3ba5cefa86a2cf29bf4e8968eceeb98bba20f7fd883cc",
+    "reason": "GCC16 loses the checked-bit/PID-cache correlation in runtime.c:2587-2603. checked starts zero; a peer cache entry is written before its bit is set, and any set bit implies an earlier write in this visit. route.c:214-221 derives peer from a live endpoint index below the validated <=64 worker count; runtime.c:1770 preserves that index in the slot. No local cache/bit writes occur elsewhere. Native SIGKILL/respawn admission exercised this path; zeroing every cache entry would add work without fixing a reachable uninitialized read.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
   },
