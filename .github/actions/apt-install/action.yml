@@ -22,7 +22,12 @@ runs:
         PACKAGES: ${{ inputs.packages }}
       run: |
         hash="$(printf '%s\n' $PACKAGES | sort -u | sha256sum | cut -c1-16)"
+        # An exact hit is never saved again, so the key has to move when the
+        # packages do: the hosted image's version moves with its apt index;
+        # elsewhere the ISO week stands in for it.
+        image="${ImageOS:-linux}-${ImageVersion:-$(date -u +%G-w%V)}"
         echo "hash=$hash" >> "$GITHUB_OUTPUT"
+        echo "image=$image" >> "$GITHUB_OUTPUT"
 
     - name: Take ownership of the apt archive dir
       shell: bash
@@ -35,8 +40,9 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: /var/cache/apt/archives
-        key: apt-${{ runner.os }}-${{ steps.key.outputs.hash }}
+        key: apt-${{ runner.os }}-${{ steps.key.outputs.image }}-${{ steps.key.outputs.hash }}
         restore-keys: |
+          apt-${{ runner.os }}-${{ steps.key.outputs.image }}-
           apt-${{ runner.os }}-
 
     - name: Install
@@ -58,4 +64,4 @@ runs:
       uses: actions/cache/save@v6
       with:
         path: /var/cache/apt/archives
-        key: apt-${{ runner.os }}-${{ steps.key.outputs.hash }}
+        key: apt-${{ runner.os }}-${{ steps.key.outputs.image }}-${{ steps.key.outputs.hash }}
