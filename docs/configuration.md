@@ -125,13 +125,20 @@ cleanly.
 
 Records the RAW tap: transport bytes exactly as they arrived, before demux and
 before selection.  Useful when the question is "did the publisher send that".
-The parts are named like `media_record`'s, but the tap is upstream of any
-program, so it is one file for every program.
+The tap is upstream of any program, so it is one recording for every program
+— per worker: every worker taps the transport it accepts, so each records to
+`<dir>/worker-<index>/<file name>` (`media_record_raw /rec/raw.ts` writes
+worker 0 to `/rec/worker-0/raw.ts`), with `media_record`'s part numbering.
+The index is the nginx worker number, so a reload keeps the paths.
 
 ### `media_record_iso <application/stream> <file>;`
 
-Records one named source, before the selector, at `<file>`, with the same part
-numbering.  This is the per-source tap; it is independent of which source is
+Records one named source, before the selector, with the same part numbering.
+A source id names a source within its stream only, so the file is scoped per
+program as `media_record` scopes it: `media_record_iso encoder-a /rec/iso.ts`
+records `live/news`'s `encoder-a` to `/rec/live/news/iso.ts` and `live/sport`'s
+to `/rec/live/sport/iso.ts`.  Give it a file name other than `media_record`'s
+when both share a directory.  This is the per-source tap; it is independent of which source is
 currently on air.
 
 ## Selection and failover

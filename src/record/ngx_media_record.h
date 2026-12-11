@@ -86,6 +86,15 @@ ngx_str_t *ngx_media_record_program_path(ngx_pool_t *pool,
     const ngx_str_t *file, const ngx_str_t *application,
     const ngx_str_t *name);
 
+/*
+ * Where one worker's RAW tap is written: <dir>/worker-<worker>/<file name>.
+ * The RAW tap is upstream of any program, so every worker records one; each
+ * gets a path of its own.  NULL when the file names no file or allocation
+ * fails.
+ */
+ngx_str_t *ngx_media_record_worker_path(ngx_pool_t *pool,
+    const ngx_str_t *file, ngx_uint_t worker);
+
 ngx_int_t ngx_media_record_init(ngx_media_record_t *rec,
     const ngx_media_record_conf_t *conf, ngx_log_t *log);
 void ngx_media_record_stop(ngx_media_record_t *rec);

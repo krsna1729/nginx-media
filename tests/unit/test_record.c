@@ -284,6 +284,42 @@ main(void)
         ngx_destroy_pool(pool);
     }
 
+    TEST_CASE("each worker records RAW to a path of its own");
+    {
+        ngx_pool_t  *pool = ngx_create_pool(4096, NULL);
+        ngx_str_t    file = ngx_string(REC_DIR "/raw.ts");
+        ngx_str_t    bare = ngx_string("raw.ts");
+        ngx_str_t    root = ngx_string("/raw.ts");
+        ngx_str_t    no_name = ngx_string(REC_DIR "/");
+        ngx_str_t   *a, *b, *c, *d;
+
+        TEST_ASSERT_NOT_NULL(pool);
+
+        a = ngx_media_record_worker_path(pool, &file, 0);
+        b = ngx_media_record_worker_path(pool, &file, 3);
+        c = ngx_media_record_worker_path(pool, &bare, 1);
+        d = ngx_media_record_worker_path(pool, &root, 2);
+        TEST_ASSERT_NOT_NULL(a);
+        TEST_ASSERT_NOT_NULL(b);
+        TEST_ASSERT_NOT_NULL(c);
+        TEST_ASSERT_NOT_NULL(d);
+
+        if (a != NULL && b != NULL && c != NULL && d != NULL) {
+            TEST_ASSERT(strcmp((char *) a->data,
+                               REC_DIR "/worker-0/raw.ts") == 0);
+            TEST_ASSERT_EQ_U64(a->len, strlen((char *) a->data));
+            TEST_ASSERT(strcmp((char *) b->data,
+                               REC_DIR "/worker-3/raw.ts") == 0);
+            TEST_ASSERT(strcmp((char *) c->data, "./worker-1/raw.ts") == 0);
+            TEST_ASSERT(strcmp((char *) d->data, "/worker-2/raw.ts") == 0);
+        }
+
+        TEST_ASSERT_NULL(ngx_media_record_worker_path(pool, &no_name, 0));
+        TEST_ASSERT_NULL(ngx_media_record_worker_path(NULL, &file, 0));
+
+        ngx_destroy_pool(pool);
+    }
+
     TEST_CASE("validation and NULL tolerance");
     ngx_media_record_stats(NULL, &stats);
     TEST_ASSERT_EQ_U64(stats.bytes_written, 0);

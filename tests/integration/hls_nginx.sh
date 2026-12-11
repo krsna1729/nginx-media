@@ -497,8 +497,10 @@ check_playlist 2 "after the switch back"
 
 echo "== recordings"
 # media_record names one file; each program records it under its own
-# <dir>/<application>/<name>/, so live/news's part 1 is rec/live/news/program.ts
-for f in "$RUN/rec/live/news/program.ts" "$RUN/rec/iso-a.ts"; do
+# <dir>/<application>/<name>/, so live/news's part 1 is rec/live/news/program.ts.
+# media_record_iso is scoped the same way (a source id is only unique within
+# its stream), and media_record_raw per worker: rec/worker-0/raw.ts
+for f in "$RUN/rec/live/news/program.ts" "$RUN/rec/live/news/iso-a.ts"; do
     [ -s "$f" ] || { echo "$f is missing" >&2; exit 1; }
 
     REC_PROBE="$(ffprobe -hide_banner -loglevel error -show_entries \
@@ -513,9 +515,9 @@ for f in "$RUN/rec/live/news/program.ts" "$RUN/rec/iso-a.ts"; do
         || { echo "$f has no AAC" >&2; exit 1; }
 done
 
-[ -s "$RUN/rec/raw.ts" ] || { echo "raw recording is missing" >&2; exit 1; }
+[ -s "$RUN/rec/worker-0/raw.ts" ] || { echo "raw recording is missing" >&2; exit 1; }
 
-RAW_SIZE="$(stat -c %s "$RUN/rec/raw.ts")"
+RAW_SIZE="$(stat -c %s "$RUN/rec/worker-0/raw.ts")"
 [ "$RAW_SIZE" -gt 100000 ] || { echo "raw recording too small: $RAW_SIZE" >&2; exit 1; }
 
 PROGRAM_SIZE="$(stat -c %s "$RUN/rec/live/news/program.ts")"
