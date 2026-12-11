@@ -145,6 +145,24 @@ do
         || { echo "'$bad' failed for another reason: $BAD_OUT" >&2; exit 1; }
 done
 
+# media_record and media_record_iso both record each program to
+# <dir>/<application>/<name>/<file>: the same path for both is refused,
+# whichever comes first
+for pair in "media_record $RUN/rec/same.ts;|media_record_iso encoder-a $RUN/rec/same.ts;" \
+            "media_record_iso encoder-a $RUN/rec/same.ts;|media_record $RUN/rec/same.ts;"
+do
+    grep -v '^media_record' "$RUN/conf/nginx.conf" \
+        | sed -e "1i ${pair%%|*}" -e "1i ${pair#*|}" > "$RUN/conf/bad.conf"
+
+    if BAD_OUT="$("$NGINX" -p "$RUN" -c conf/bad.conf -t 2>&1)"; then
+        echo "'$pair' was accepted" >&2
+        exit 1
+    fi
+
+    printf '%s' "$BAD_OUT" | grep -q 'names the media_record' \
+        || { echo "'$pair' failed for another reason: $BAD_OUT" >&2; exit 1; }
+done
+
 echo "== starting nginx"
 "$NGINX" -p "$RUN" -c conf/nginx.conf
 

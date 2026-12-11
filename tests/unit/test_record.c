@@ -320,6 +320,54 @@ main(void)
         ngx_destroy_pool(pool);
     }
 
+    TEST_CASE("an existing part is never reopened: the writer takes the next");
+    {
+        ngx_media_record_t  excl;
+        FILE               *fp;
+        const char         *first = REC_DIR "/excl.ts";
+        const char         *second = REC_DIR "/excl-0002.ts";
+        const char         *third = REC_DIR "/excl-0003.ts";
+
+        (void) unlink(third);
+
+        /* the old generation's part 1 and 2, or an earlier recording */
+        fp = fopen(first, "w");
+        TEST_ASSERT_NOT_NULL(fp);
+        if (fp != NULL) {
+            fputs("old", fp);
+            fclose(fp);
+        }
+        fp = fopen(second, "w");
+        TEST_ASSERT_NOT_NULL(fp);
+        if (fp != NULL) {
+            fputs("older", fp);
+            fclose(fp);
+        }
+
+        ngx_media_record_conf_default(&conf);
+        conf.path.data = (u_char *) first;
+        conf.path.len = strlen(first);
+        TEST_ASSERT_EQ_INT(ngx_media_record_init(&excl, &conf, NULL), NGX_OK);
+
+        buf = payload(0);
+        TEST_ASSERT_NOT_NULL(buf);
+        TEST_ASSERT_EQ_INT(ngx_media_record_append(&excl, buf, 0, JOB_LEN),
+                           NGX_OK);
+        ngx_media_buf_unref(buf);
+        ngx_media_record_stop(&excl);
+
+        ngx_media_record_stats(&excl, &stats);
+        TEST_ASSERT_EQ_U64(stats.write_errors, 0);
+        TEST_ASSERT_EQ_U64(stats.parts, 3);
+        TEST_ASSERT_EQ_U64(file_size(first), 3);
+        TEST_ASSERT_EQ_U64(file_size(second), 5);
+        TEST_ASSERT_EQ_U64(file_size(third), JOB_LEN);
+
+        (void) unlink(first);
+        (void) unlink(second);
+        (void) unlink(third);
+    }
+
     TEST_CASE("validation and NULL tolerance");
     ngx_media_record_stats(NULL, &stats);
     TEST_ASSERT_EQ_U64(stats.bytes_written, 0);

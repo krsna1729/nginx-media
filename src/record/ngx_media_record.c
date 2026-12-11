@@ -159,7 +159,7 @@ ngx_media_record_create(u_char *name)
     u_char  *p;
     int      fd;
 
-    fd = open((const char *) name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fd = open((const char *) name, O_WRONLY | O_CREAT | O_EXCL, 0644);
 
     if (fd != -1 || errno != ENOENT) {
         return fd;
@@ -175,25 +175,22 @@ ngx_media_record_create(u_char *name)
         *p = '/';
     }
 
-    return open((const char *) name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    return open((const char *) name, O_WRONLY | O_CREAT | O_EXCL, 0644);
 }
 
 /* part 1 is the configured path; later parts insert a sequence number */
-static ngx_int_t
-ngx_media_record_open_part(ngx_media_record_t *rec)
+static u_char *
+ngx_media_record_part_name(ngx_media_record_t *rec)
 {
     u_char  *dot, *p, *name;
     size_t   len;
-    int      fd;
-
-    rec->stats.parts++;
 
     if (rec->stats.parts == 1) {
         len = rec->conf.path.len + 1;
         name = ngx_alloc(len, NULL);
 
         if (name == NULL) {
-            return NGX_ERROR;
+            return NULL;
         }
 
         ngx_memcpy(name, rec->conf.path.data, rec->conf.path.len);
@@ -234,7 +231,7 @@ ngx_media_record_open_part(ngx_media_record_t *rec)
         name = ngx_alloc(len, NULL);
 
         if (name == NULL) {
-            return NGX_ERROR;
+            return NULL;
         }
 
         if (dot != NULL) {
@@ -249,7 +246,7 @@ ngx_media_record_open_part(ngx_media_record_t *rec)
 
             if (n < 0 || (size_t) n >= len) {
                 ngx_free(name);
-                return NGX_ERROR;
+                return NULL;
             }
 
         } else {
@@ -259,9 +256,35 @@ ngx_media_record_open_part(ngx_media_record_t *rec)
         }
     }
 
-    fd = ngx_media_record_create(name);
+    return name;
+}
 
-    ngx_free(name);
+/*
+ * A part is never opened over an existing file: after a reload the old
+ * generation's worker may still be writing it, and after a restart it is an
+ * earlier recording.  An existing part moves the writer to the next number.
+ */
+static ngx_int_t
+ngx_media_record_open_part(ngx_media_record_t *rec)
+{
+    u_char  *name;
+    int      fd, err;
+
+    do {
+        rec->stats.parts++;
+
+        name = ngx_media_record_part_name(rec);
+
+        if (name == NULL) {
+            return NGX_ERROR;
+        }
+
+        fd = ngx_media_record_create(name);
+        err = errno;
+
+        ngx_free(name);
+
+    } while (fd == -1 && err == EEXIST);
 
     if (fd == -1) {
         rec->stats.write_errors++;
