@@ -2016,7 +2016,7 @@ ngx_media_srt_init_process(ngx_cycle_t *cycle)
     conf.port = port;
     conf.max_chunks = 256;
     conf.max_bytes = 8 * 1024 * 1024;
-    conf.max_events = 64;
+    conf.max_events = NGX_MEDIA_SRT_INGEST_MAX_EVENTS;
     conf.max_sessions = NGX_MEDIA_SRT_MAX_SESSIONS;
     conf.shared = shared;
     conf.params = ngx_media_srt_crypto_params(mcf, NULL, &mcf->crypto_params);
@@ -2450,6 +2450,16 @@ ngx_media_srt_exit_process(ngx_cycle_t *cycle)
     }
 
     if (ingest) {
+        /*
+         * The shutdown watcher polls, so a worker can get here before it saw
+         * the shutdown begin.  Mark the drain first: the ingest thread then
+         * releases the listener on its way out (and on the shared endpoint
+         * says how many sessions it closed) instead of stopping silently.
+         */
+        if (ngx_exiting || ngx_terminate || ngx_quit) {
+            ngx_media_srt_ingest_stop_accepting(&ngx_media_srt_ingest);
+        }
+
         ngx_log_error(NGX_LOG_NOTICE, cycle->log, 0,
                       "media: stopping SRT ingest");
         ngx_media_srt_ingest_stop(&ngx_media_srt_ingest);

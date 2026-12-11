@@ -568,7 +568,15 @@ ngx_media_srt_thread(void *data)
         }
     }
 
-    if (accepting) {
+    if (accepting && ingest->draining) {
+        /*
+         * The drain was marked but the loop stopped before it saw it: release
+         * now, so the listener goes first and the release is reported.
+         */
+        ngx_media_srt_ingest_release(ingest, poll, listener);
+        ngx_media_srt_sessions_close_requested(ingest, poll);
+
+    } else if (accepting) {
         /*
          * The worker is going away.  Give the listening sockets up before
          * the sessions are closed, not after: the port has to be free for the

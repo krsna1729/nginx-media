@@ -38,6 +38,14 @@
 
 #define NGX_MEDIA_SRT_MAX_SESSIONS 256
 
+/*
+ * Event ring capacity: room for an OPEN and a CLOSE from every session at
+ * once.  A shared-port release closes every session in one pass, and a CLOSE
+ * the ring cannot take is lost - the program never hears that its source
+ * went away.
+ */
+#define NGX_MEDIA_SRT_INGEST_MAX_EVENTS (2 * NGX_MEDIA_SRT_MAX_SESSIONS)
+
 typedef struct {
     ngx_uint_t  type;          /* NGX_MEDIA_SRT_EVENT_* */
     uint64_t    session_id;
