@@ -233,15 +233,20 @@ check_playlist() {
 
     [ -f "$playlist" ] || { echo "$label: no playlist" >&2; return 1; }
 
-    dseq="$(sed -n 's/^#EXT-X-DISCONTINUITY-SEQUENCE:\([0-9]*\).*/\1/p' \
-        "$playlist" | head -1)"
-    disc="$(grep -c '^#EXT-X-DISCONTINUITY$' "$playlist" || true)"
+    # One snapshot of the playlist for every check below: the segmenter
+    # rewrites it as it cuts, and a count taken from one version and checked
+    # against the next fails when a discontinuity slides out of the window.
+    body="$(cat "$playlist")"
 
-    grep -q '^#EXTM3U' "$playlist" \
+    dseq="$(sed -n 's/^#EXT-X-DISCONTINUITY-SEQUENCE:\([0-9]*\).*/\1/p' \
+        <<< "$body" | head -1)"
+    disc="$(grep -c '^#EXT-X-DISCONTINUITY$' <<< "$body" || true)"
+
+    grep -q '^#EXTM3U' <<< "$body" \
         || { echo "$label: no playlist header" >&2; return 1; }
-    grep -q '^#EXT-X-TARGETDURATION:' "$playlist" \
+    grep -q '^#EXT-X-TARGETDURATION:' <<< "$body" \
         || { echo "$label: no target duration" >&2; return 1; }
-    grep -q '^#EXT-X-MEDIA-SEQUENCE:' "$playlist" \
+    grep -q '^#EXT-X-MEDIA-SEQUENCE:' <<< "$body" \
         || { echo "$label: no media sequence" >&2; return 1; }
 
     # one discontinuity per switch, including the ones the window has passed
@@ -249,13 +254,8 @@ check_playlist() {
         || { echo "$label: announced $(( ${dseq:-0} + disc )) discontinuities for $expected switch(es)" >&2
              return 1; }
 
-    target="$(sed -n 's/^#EXT-X-TARGETDURATION:\([0-9]*\).*/\1/p' "$playlist" | head -1)"
-    seq="$(sed -n 's/^#EXT-X-MEDIA-SEQUENCE:\([0-9]*\).*/\1/p' "$playlist" | head -1)"
-
-    # one snapshot of the playlist for the segment list and the tags: the
-    # segmenter rewrites it as it cuts, and both must describe the same
-    # version of it
-    body="$(cat "$playlist")"
+    target="$(sed -n 's/^#EXT-X-TARGETDURATION:\([0-9]*\).*/\1/p' <<< "$body" | head -1)"
+    seq="$(sed -n 's/^#EXT-X-MEDIA-SEQUENCE:\([0-9]*\).*/\1/p' <<< "$body" | head -1)"
 
     uris="$(printf '%s\n' "$body" | grep -E '\.ts$')"
     n="$(printf '%s\n' "$uris" | grep -c . || true)"
@@ -376,7 +376,7 @@ check_playlist() {
                 bad = 1;
             }
         }
-        END { exit bad }' "$playlist" \
+        END { exit bad }' <<< "$body" \
         || { echo "$label: a segment exceeds EXT-X-TARGETDURATION" >&2; return 1; }
 
     # every tag sits between two segments, never before the first or after the
@@ -395,7 +395,7 @@ check_playlist() {
                 exit 1;
             }
             exit 0;
-        }' "$playlist" \
+        }' <<< "$body" \
         || { echo "$label: a discontinuity is not placed at a segment boundary" >&2
              return 1; }
 }

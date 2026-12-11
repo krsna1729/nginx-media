@@ -310,6 +310,80 @@ test_program_directories(void)
     ngx_destroy_pool(pool);
 }
 
+/*
+ * Program DTS is monotonic per track, not across tracks: an audio frame can
+ * follow the keyframe that opened a segment with a DTS below it.  The
+ * segment's end must not move back, or its duration goes negative and the
+ * EXTINF wraps to 18446744073709551.512.
+ */
+static void
+test_audio_below_opening_keyframe(fixture_t *f)
+{
+    ngx_media_hls_t       hls;
+    ngx_media_hls_conf_t  conf;
+    ngx_media_ts_burst_t  burst;
+    ngx_media_frame_t     frame;
+    u_char               *p;
+
+    TEST_CASE("audio below the opening keyframe keeps the duration sane");
+
+    ngx_media_hls_conf_default(&conf);
+    conf.path.data = (u_char *) HLS_DIR "-audio";
+    conf.path.len = sizeof(HLS_DIR "-audio") - 1;
+    conf.playlist_name.data = (u_char *) "index.m3u8";
+    conf.playlist_name.len = sizeof("index.m3u8") - 1;
+    conf.segment_prefix.data = (u_char *) "seg-";
+    conf.segment_prefix.len = sizeof("seg-") - 1;
+    conf.min_duration = 200;
+    conf.max_duration = 2000;
+
+    TEST_ASSERT_EQ_INT(ngx_media_hls_init(&hls, &conf, NULL), NGX_OK);
+    TEST_ASSERT_EQ_INT(ngx_media_ts_mux_burst_init(&f->mux, &burst,
+                                                   64 * 1024), NGX_OK);
+
+    frame = video(400, 900000, 1);
+    TEST_ASSERT_EQ_INT(ngx_media_ts_mux_write_frame(&f->mux, &burst, &frame,
+                                                    0), NGX_OK);
+    ngx_media_frame_release(&frame);
+
+    ngx_media_frame_init(&frame);
+    frame.media_type = NGX_MEDIA_TYPE_AUDIO;
+    frame.codec = NGX_MEDIA_CODEC_AAC;
+    frame.payload_format = NGX_MEDIA_PAYLOAD_ADTS;
+    frame.pts = 900000 - 1800;
+    frame.dts = frame.pts;
+    frame.keyframe = 1;
+    frame.payload = ngx_media_buf_alloc(64);
+    TEST_ASSERT_NOT_NULL(frame.payload);
+    p = ngx_media_buf_data(frame.payload);
+    memset(p, 0x77, 64);
+    p[0] = 0xFF;
+    p[1] = 0xF1;
+    p[2] = (1 << 6) | (3 << 2);
+    p[3] = (2 << 6);
+    p[4] = (u_char) (64 >> 3);
+    p[5] = 0x1F;
+    p[6] = 0xFC;
+    (void) ngx_media_buf_freeze(frame.payload, 64);
+    TEST_ASSERT_EQ_INT(ngx_media_ts_mux_write_frame(&f->mux, &burst, &frame,
+                                                    0), NGX_OK);
+    ngx_media_frame_release(&frame);
+
+    TEST_ASSERT_EQ_INT(ngx_media_ts_mux_burst_end(&f->mux, &burst), NGX_OK);
+    TEST_ASSERT_EQ_INT(ngx_media_hls_add_burst(&hls, &burst), NGX_OK);
+    ngx_media_ts_mux_burst_destroy(&burst);
+
+    TEST_ASSERT_EQ_U64(ngx_media_hls_pending_duration(&hls), 0);
+
+    TEST_ASSERT_EQ_INT(ngx_media_hls_finish(&hls), NGX_OK);
+    TEST_ASSERT_EQ_U64(ngx_media_hls_segments(&hls), 1);
+    if (ngx_media_hls_segments(&hls) == 1) {
+        TEST_ASSERT_EQ_U64(hls.segments[0].duration, 0);
+    }
+
+    ngx_media_hls_destroy(&hls);
+}
+
 int
 main(void)
 {
@@ -325,10 +399,12 @@ main(void)
     ensure_dir(HLS_DIR);
     ensure_dir(HLS_DIR "-small");
     ensure_dir(HLS_DIR "-exact");
+    ensure_dir(HLS_DIR "-audio");
 
     fixture_init(&f);
 
     test_program_directories();
+    test_audio_below_opening_keyframe(&f);
 
     TEST_CASE("configuration and init");
     ngx_media_hls_conf_default(&conf);

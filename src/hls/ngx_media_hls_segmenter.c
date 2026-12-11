@@ -476,7 +476,14 @@ ngx_media_hls_add_burst(ngx_media_hls_t *hls,
             continue;
         }
 
-        hls->last_dts = slice->dts;
+        /*
+         * Program DTS is monotonic per track, not across tracks: audio can
+         * trail the keyframe that opened the segment.  The segment ends at
+         * the latest DTS it holds, so its duration never goes negative.
+         */
+        if (slice->dts > hls->last_dts) {
+            hls->last_dts = slice->dts;
+        }
 
         if (hls->bytes > hls->conf.max_segment_bytes) {
             (void) ngx_media_hls_cut(hls);
