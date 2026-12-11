@@ -1,0 +1,61 @@
+name: Install apt packages through a cached archive
+description: >
+  apt-get install with /var/cache/apt/archives restored from and saved to the
+  Actions cache.  The archive directory is root-owned, and apt-get leaves the
+  packages it downloads, partial/ (0700) and lock owned by root as well, while
+  actions/cache restores and saves as the runner user: the directory is handed
+  to the runner before the restore and again after the install, or the save's
+  tar cannot read partial/ and every run starts cold.
+
+inputs:
+  packages:
+    description: Whitespace-separated package names.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Key the archive by the package list
+      id: key
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        hash="$(printf '%s\n' $PACKAGES | sort -u | sha256sum | cut -c1-16)"
+        echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+    - name: Take ownership of the apt archive dir
+      shell: bash
+      run: sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
+
+    # A stale .deb shares its versioned filename with the index and is
+    # ignored, never installed, so a partial match is a safe head start.
+    - name: Restore apt archives
+      id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: /var/cache/apt/archives
+        key: apt-${{ runner.os }}-${{ steps.key.outputs.hash }}
+        restore-keys: |
+          apt-${{ runner.os }}-
+
+    - name: Install
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        sudo apt-get update
+        # shellcheck disable=SC2086
+        sudo apt-get install -y --no-install-recommends $PACKAGES
+
+    - name: Hand the archive back to the runner user
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      run: sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
+
+    - name: Save apt archives
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: /var/cache/apt/archives
+        key: apt-${{ runner.os }}-${{ steps.key.outputs.hash }}

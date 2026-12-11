@@ -40,17 +40,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Take ownership of the apt archive dir
-        run: sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
-
-      - name: Cache apt archives
-        uses: actions/cache@v6
-        with:
-          path: /var/cache/apt/archives
-          key: apt-${{ runner.os }}-${{ hashFiles('.github/workflows/*.yml') }}
-          restore-keys: |
-            apt-${{ runner.os }}-
-
       - name: Cache the pinned nginx source
         uses: actions/cache@v6
         with:
@@ -81,11 +70,11 @@ jobs:
               - tests
 
       - name: Install the build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config \
-            libpcre2-dev zlib1g-dev libssl-dev libc-ares-dev libsrt-openssl-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            build-essential pkg-config libpcre2-dev zlib1g-dev libssl-dev
+            libc-ares-dev libsrt-openssl-dev
 
       - name: Build nginx with the module
         run: make nginx
