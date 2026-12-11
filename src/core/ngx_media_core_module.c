@@ -627,6 +627,14 @@ ngx_media_record_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
         return "must not be empty";
     }
 
+    /*
+     * A recording names a file; a directory leaves no file name to record
+     * into, and every program would fail its output setup on each visit.
+     */
+    if (value[1].data[value[1].len - 1] == '/') {
+        return "must name a file, not a directory";
+    }
+
     *slot = value[1];
 
     return NGX_CONF_OK;
@@ -642,6 +650,10 @@ ngx_media_record_iso_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 
     if (value[1].len == 0 || value[2].len == 0) {
         return "must not be empty";
+    }
+
+    if (value[2].data[value[2].len - 1] == '/') {
+        return "must name a file, not a directory";
     }
 
     policy->record_iso_source = value[1];

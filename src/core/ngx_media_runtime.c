@@ -883,6 +883,12 @@ ngx_media_runtime_outputs_get(ngx_media_stream_t *stream, ngx_log_t *log)
 
         if (file != NULL) {
             rec_conf.path = *file;
+
+        } else {
+            ngx_log_error(NGX_LOG_ERR, log, 0,
+                          "media: no program recording path for %V/%V "
+                          "from \"%V\"", &stream->application,
+                          &stream->name, &policy->record_program_path);
         }
 
         rec_conf.tap = NGX_MEDIA_RECORD_PROGRAM;

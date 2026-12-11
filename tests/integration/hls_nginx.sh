@@ -128,6 +128,23 @@ WIDTH_B=640
 echo "== config test"
 "$NGINX" -p "$RUN" -c conf/nginx.conf -t
 
+# a recording names a file: a directory is refused when the config is read,
+# not left to fail every program's output setup at run time
+for bad in "media_record $RUN/rec/;" "media_record /;" \
+           "media_record_raw $RUN/rec/;" "media_record_iso encoder-a $RUN/rec/;"
+do
+    grep -v '^media_record' "$RUN/conf/nginx.conf" \
+        | sed "1i $bad" > "$RUN/conf/bad.conf"
+
+    if BAD_OUT="$("$NGINX" -p "$RUN" -c conf/bad.conf -t 2>&1)"; then
+        echo "'$bad' was accepted" >&2
+        exit 1
+    fi
+
+    printf '%s' "$BAD_OUT" | grep -q 'must name a file, not a directory' \
+        || { echo "'$bad' failed for another reason: $BAD_OUT" >&2; exit 1; }
+done
+
 echo "== starting nginx"
 "$NGINX" -p "$RUN" -c conf/nginx.conf
 

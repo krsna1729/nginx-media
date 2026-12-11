@@ -113,7 +113,9 @@ program's identity goes in as directories before its name, the way
 to `/rec/live/news/program.ts` and `live/sport` to
 `/rec/live/sport/program.ts`, and a name that is not a plain
 `[A-Za-z0-9_-]` component is spelled as `media_hls` spells it.  A bare file
-name is relative to `.`.  The writer creates the directories.  The first part
+name is relative to `.`; a value ending in `/` names no file and is refused
+when the configuration is read (so are `media_record_raw` and
+`media_record_iso` values ending in `/`).  The writer creates the directories.  The first part
 is exactly that path; each later part inserts its number before the extension
 (`program.ts` → `program-0002.ts`, `program` → `program-0002`).  I/O runs on a
 writer thread, never on the event loop, and reload closes the current part
