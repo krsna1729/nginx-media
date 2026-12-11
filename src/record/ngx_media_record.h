@@ -19,6 +19,7 @@
  *
  * Parts roll at a hard byte ceiling; the file is closed cleanly when the
  * recording stops, so a reload never needs to transfer an open descriptor.
+ * The writer creates a part's missing parent directories.
  */
 
 #define NGX_MEDIA_RECORD_RAW      1
@@ -72,6 +73,18 @@ typedef struct {
 } ngx_media_record_t;
 
 void ngx_media_record_conf_default(ngx_media_record_conf_t *conf);
+
+/*
+ * Where one program's PROGRAM tap is written: the configured file with the
+ * program's identity inserted as directories before its name,
+ * <dir>/<application>/<name>/<file name>, the identities spelled as
+ * ngx_media_hls_program_dir() spells them.  Every program records to a path
+ * of its own; a file named without a directory is relative to ".".  NULL
+ * when an identity is outside the graph's ceilings or allocation fails.
+ */
+ngx_str_t *ngx_media_record_program_path(ngx_pool_t *pool,
+    const ngx_str_t *file, const ngx_str_t *application,
+    const ngx_str_t *name);
 
 ngx_int_t ngx_media_record_init(ngx_media_record_t *rec,
     const ngx_media_record_conf_t *conf, ngx_log_t *log);

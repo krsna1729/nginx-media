@@ -479,7 +479,9 @@ cat "$RUN/hls/live/news/index.m3u8"
 check_playlist 2 "after the switch back"
 
 echo "== recordings"
-for f in "$RUN/rec/program.ts" "$RUN/rec/iso-a.ts"; do
+# media_record names one file; each program records it under its own
+# <dir>/<application>/<name>/, so live/news's part 1 is rec/live/news/program.ts
+for f in "$RUN/rec/live/news/program.ts" "$RUN/rec/iso-a.ts"; do
     [ -s "$f" ] || { echo "$f is missing" >&2; exit 1; }
 
     REC_PROBE="$(ffprobe -hide_banner -loglevel error -show_entries \
@@ -499,7 +501,7 @@ done
 RAW_SIZE="$(stat -c %s "$RUN/rec/raw.ts")"
 [ "$RAW_SIZE" -gt 100000 ] || { echo "raw recording too small: $RAW_SIZE" >&2; exit 1; }
 
-PROGRAM_SIZE="$(stat -c %s "$RUN/rec/program.ts")"
+PROGRAM_SIZE="$(stat -c %s "$RUN/rec/live/news/program.ts")"
 echo "   program=$PROGRAM_SIZE bytes raw=$RAW_SIZE bytes segments=$SEGMENTS"
 
 echo "== the PROGRAM recording must hold exactly what went to air"
@@ -508,7 +510,7 @@ echo "== the PROGRAM recording must hold exactly what went to air"
 # busy, so the decoder logs errors about the gaps; only the CSV matters here.
 ffprobe -hide_banner -loglevel error -select_streams v:0 \
     -show_entries frame=pkt_dts_time,key_frame,width -of csv=p=0 \
-    "$RUN/rec/program.ts" > "$RUN/program.frames" 2>/dev/null
+    "$RUN/rec/live/news/program.ts" > "$RUN/program.frames" 2>/dev/null
 
 FRAMES="$(wc -l < "$RUN/program.frames")"
 [ "$FRAMES" -gt 0 ] || { echo "the program recording has no video frames" >&2; exit 1; }

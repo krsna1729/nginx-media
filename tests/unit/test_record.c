@@ -218,6 +218,72 @@ main(void)
         }
     }
 
+    TEST_CASE("each program records to a path of its own");
+    {
+        ngx_pool_t  *pool = ngx_create_pool(4096, NULL);
+        ngx_str_t    file = ngx_string(REC_DIR "/per-program/program.ts");
+        ngx_str_t    bare = ngx_string("program.ts");
+        ngx_str_t    no_name = ngx_string(REC_DIR "/");
+        ngx_str_t    live = ngx_string("live");
+        ngx_str_t    news = ngx_string("news");
+        ngx_str_t    sport = ngx_string("sport");
+        ngx_str_t    slashed = ngx_string("news/x");
+        ngx_str_t   *a, *b, *c, *d;
+        ngx_media_record_t  prog;
+
+        TEST_ASSERT_NOT_NULL(pool);
+
+        a = ngx_media_record_program_path(pool, &file, &live, &news);
+        b = ngx_media_record_program_path(pool, &file, &live, &sport);
+        TEST_ASSERT_NOT_NULL(a);
+        TEST_ASSERT_NOT_NULL(b);
+        TEST_ASSERT(strcmp((char *) a->data,
+                           REC_DIR "/per-program/live/news/program.ts") == 0);
+        TEST_ASSERT_EQ_U64(a->len, strlen((char *) a->data));
+
+        /* two programs carrying media at once no longer share one file */
+        TEST_ASSERT(strcmp((char *) b->data,
+                           REC_DIR "/per-program/live/sport/program.ts") == 0);
+
+        /* a name that is not a plain component cannot climb or collide */
+        c = ngx_media_record_program_path(pool, &file, &live, &slashed);
+        TEST_ASSERT_NOT_NULL(c);
+        TEST_ASSERT(strstr((char *) c->data, "news/x") == NULL);
+        TEST_ASSERT(strcmp((char *) c->data, (char *) a->data) != 0);
+
+        d = ngx_media_record_program_path(pool, &bare, &live, &news);
+        TEST_ASSERT_NOT_NULL(d);
+        TEST_ASSERT(strcmp((char *) d->data, "./live/news/program.ts") == 0);
+
+        TEST_ASSERT_NULL(ngx_media_record_program_path(pool, &no_name, &live,
+                                                       &news));
+        TEST_ASSERT_NULL(ngx_media_record_program_path(NULL, &file, &live,
+                                                       &news));
+
+        /* the writer creates the program's directories on the first part */
+        (void) unlink((char *) a->data);
+        (void) rmdir(REC_DIR "/per-program/live/news");
+        (void) rmdir(REC_DIR "/per-program/live");
+        (void) rmdir(REC_DIR "/per-program");
+
+        ngx_media_record_conf_default(&conf);
+        conf.path = *a;
+        TEST_ASSERT_EQ_INT(ngx_media_record_init(&prog, &conf, NULL), NGX_OK);
+
+        buf = payload(0);
+        TEST_ASSERT_NOT_NULL(buf);
+        TEST_ASSERT_EQ_INT(ngx_media_record_append(&prog, buf, 0, JOB_LEN),
+                           NGX_OK);
+        ngx_media_buf_unref(buf);
+        ngx_media_record_stop(&prog);
+
+        ngx_media_record_stats(&prog, &stats);
+        TEST_ASSERT_EQ_U64(stats.write_errors, 0);
+        TEST_ASSERT_EQ_U64(file_size((char *) a->data), JOB_LEN);
+
+        ngx_destroy_pool(pool);
+    }
+
     TEST_CASE("validation and NULL tolerance");
     ngx_media_record_stats(NULL, &stats);
     TEST_ASSERT_EQ_U64(stats.bytes_written, 0);

@@ -875,12 +875,21 @@ ngx_media_runtime_outputs_get(ngx_media_stream_t *stream, ngx_log_t *log)
     }
 
     if (policy->record_program_path.len > 0) {
+        ngx_str_t  *file = ngx_media_record_program_path(stream->pool,
+            &policy->record_program_path, &stream->application,
+            &stream->name);
+
         ngx_media_record_conf_default(&rec_conf);
 
-        rec_conf.path = policy->record_program_path;
+        if (file != NULL) {
+            rec_conf.path = *file;
+        }
+
         rec_conf.tap = NGX_MEDIA_RECORD_PROGRAM;
 
-        if (ngx_media_record_init(&out->program, &rec_conf, log) != NGX_OK) {
+        if (file == NULL
+            || ngx_media_record_init(&out->program, &rec_conf, log) != NGX_OK)
+        {
             ngx_media_runtime_outputs_stop(out);
             ngx_free(out);
             return NULL;
@@ -889,8 +898,8 @@ ngx_media_runtime_outputs_get(ngx_media_stream_t *stream, ngx_log_t *log)
         out->program_ready = 1;
 
         ngx_log_error(NGX_LOG_NOTICE, log, 0,
-                      "media: program recording started for %V/%V",
-                      &stream->application, &stream->name);
+                      "media: program recording started for %V/%V in %V",
+                      &stream->application, &stream->name, file);
     }
 
     if (policy->record_iso_path.len > 0) {

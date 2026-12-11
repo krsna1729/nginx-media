@@ -1,4 +1,6 @@
 #include "ngx_media_record.h"
+#include "ngx_media_compat.h"
+#include "ngx_media_hls_segmenter.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -19,6 +21,99 @@ ngx_media_record_conf_default(ngx_media_record_conf_t *conf)
     conf->max_part_bytes = 512 * 1024 * 1024;
     conf->max_pending_bytes = 32 * 1024 * 1024;
     conf->max_jobs = 1024;
+}
+
+ngx_str_t *
+ngx_media_record_program_path(ngx_pool_t *pool, const ngx_str_t *file,
+    const ngx_str_t *application, const ngx_str_t *name)
+{
+    ngx_str_t   root, *dir, *path;
+    u_char     *slash, *base;
+    size_t      base_len;
+
+    if (pool == NULL || file == NULL || file->len == 0) {
+        return NULL;
+    }
+
+    slash = ngx_media_strrlchr(file->data, file->data + file->len, '/');
+
+    if (slash == NULL) {
+        root.data = (u_char *) ".";
+        root.len = 1;
+        base = file->data;
+
+    } else if (slash == file->data) {
+        root.data = (u_char *) "/";
+        root.len = 1;
+        base = slash + 1;
+
+    } else {
+        root.data = file->data;
+        root.len = (size_t) (slash - file->data);
+        base = slash + 1;
+    }
+
+    base_len = (size_t) (file->data + file->len - base);
+
+    if (base_len == 0) {
+        return NULL;
+    }
+
+    dir = ngx_media_hls_program_dir(pool, &root, application, name);
+
+    if (dir == NULL) {
+        return NULL;
+    }
+
+    path = ngx_pcalloc(pool, sizeof(ngx_str_t));
+
+    if (path == NULL) {
+        return NULL;
+    }
+
+    path->len = dir->len + 1 + base_len;
+    path->data = ngx_pnalloc(pool, path->len + 1);
+
+    if (path->data == NULL) {
+        return NULL;
+    }
+
+    ngx_memcpy(path->data, dir->data, dir->len);
+    path->data[dir->len] = '/';
+    ngx_memcpy(path->data + dir->len + 1, base, base_len);
+    path->data[path->len] = '\0';
+
+    return path;
+}
+
+/*
+ * The part's file, creating its missing parent directories first: a program's
+ * recording sits in a directory of its own that may not exist yet.  name is
+ * the writer's own terminated copy, cut at each '/' in place.
+ */
+static int
+ngx_media_record_create(u_char *name)
+{
+    u_char  *p;
+    int      fd;
+
+    fd = open((const char *) name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+    if (fd != -1 || errno != ENOENT) {
+        return fd;
+    }
+
+    for (p = name + 1; *p != '\0'; p++) {
+        if (*p != '/') {
+            continue;
+        }
+
+        *p = '\0';
+        (void) mkdir((const char *) name, 0755);
+        *p = '/';
+    }
+
+    return open((const char *) name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 }
 
 /* part 1 is the configured path; later parts insert a sequence number */
@@ -102,7 +197,7 @@ ngx_media_record_open_part(ngx_media_record_t *rec)
         }
     }
 
-    fd = open((const char *) name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fd = ngx_media_record_create(name);
 
     ngx_free(name);
 

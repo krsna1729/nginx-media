@@ -477,6 +477,22 @@ curl -fsS -X DELETE "$API/streams/live/news/destinations/sink1" \
     | grep -q '"deleted":false' \
     || { echo "the second delete should report absence" >&2; exit 1; }
 
+echo "== a record destination is refused before anything is created"
+# No backend can carry a record destination; recording is media_record.  The
+# create must say so and leave the list as it was, by name and by number.
+for rec_type in '"record"' '4'; do
+    STATUS="$(curl -sS -o "$RUN/destrec.json" -w '%{http_code}' \
+        -X POST -H 'Content-Type: application/json' \
+        -d "{\"id\":\"rec1\",\"type\":$rec_type,\"host\":\"127.0.0.1\",\"port\":9}" \
+        "$API/streams/live/news/destinations")"
+    cat "$RUN/destrec.json"; echo
+    [ "$STATUS" = "400" ] || { echo "record ($rec_type): expected 400, got $STATUS" >&2; exit 1; }
+    grep -q '"error":"destination_type_unsupported"' "$RUN/destrec.json" \
+        || { echo "record ($rec_type) was not refused as unsupported" >&2; exit 1; }
+    curl -fsS "$API/streams/live/news/destinations" | grep -q '"count":0' \
+        || { echo "a refused record destination was created" >&2; exit 1; }
+done
+
 sleep 1
 
 # the program's frame counter is monotonic, so it proves the program kept
