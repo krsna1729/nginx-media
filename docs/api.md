@@ -416,9 +416,10 @@ A destination is answered as `{"id","type","host","port","enabled","revision"}`
 with the type numbers `srt` 1, `rtmp` 2, `hls_push` 3, `record` 4, and
 `GET .../destinations` wraps the list in `{"destinations":[...],"count":N}`.
 A port is required for every type except `hls_push`.  `srt`, `rtmp` and
-`hls_push` have a backend in this build; the remaining type names are accepted
-by the API and then fail to start with `500`, because nothing here can carry
-them.  An `rtmp` destination is an RTMP client: it connects out, publishes the
+`hls_push` have a backend in this build.  `record` has none - recording is the
+`media_record` taps - so a create naming it, by name or by number, is refused
+with `400 {"error":"destination_type_unsupported"}` before anything is
+created.  An `rtmp` destination is an RTMP client: it connects out, publishes the
 program as `streamid` (or the stream name when none is given) and carries the
 same FLV messages the RTMP players get, so an H.265 program keeps the
 enhanced-RTMP signalling it arrived with.

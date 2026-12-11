@@ -207,7 +207,7 @@ make -C tests/unit tsan                      # threaded suites under TSan
 ```
 
 `make unit` is `make -C tests/unit test`: it builds the binaries into
-`tests/unit/build/` and discovers every `test_*.c` suite (35 at this revision).
+`tests/unit/build/` and discovers every `test_*.c` suite (36 at this revision).
 AddressSanitizer and UndefinedBehaviorSanitizer are enabled by default (`SAN`);
 sanitizer errors are fatal and frame pointers are retained. Source/shim headers
 are build dependencies, so a header-only change rebuilds the affected suites.

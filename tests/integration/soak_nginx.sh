@@ -220,7 +220,7 @@ SEGMENTS="$(grep -c '^#EXTINF' "$RUN/hls/live/soak/index.m3u8" 2>/dev/null || ec
 echo "   hls segments: $SEGMENTS"
 [ "$SEGMENTS" -ge 1 ] || { echo "no hls output after the soak" >&2; exit 1; }
 
-[ -s "$RUN/rec/program.ts" ] || { echo "no program recording after the soak" >&2; exit 1; }
+[ -s "$RUN/rec/live/soak/program.ts" ] || { echo "no program recording after the soak" >&2; exit 1; }
 
 # --- receiver storms and the failover SLA ---------------------------------
 

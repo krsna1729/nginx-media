@@ -107,22 +107,26 @@ FFmpeg process.  A profile request is rejected by the API unless
 ### `media_record <file>;`
 
 Records the post-selection, timeline-normalized program — what went to air — as
-MPEG-TS parts at `<file>`.  The first part is exactly `<file>`; each later part
-inserts its number before the extension (`program.ts` → `program-0002.ts`,
-`program` → `program-0002`).  I/O runs on a writer thread, never on the event
-loop, and reload closes the current part cleanly.
-
-The path is one file for every program, not one per program: two programs
-carrying media at once write the same path and the second truncates the first.
-A deployment that records several programs wants one instance per program for
-now — see the limitation in `operations.md`.
+MPEG-TS parts, one recording per program.  `<file>` names the file; each
+program's identity goes in as directories before its name, the way
+`media_hls` lays out programs: `media_record /rec/program.ts` writes `live/news`
+to `/rec/live/news/program.ts` and `live/sport` to
+`/rec/live/sport/program.ts`, and a name that is not a plain
+`[A-Za-z0-9_-]` component is spelled as `media_hls` spells it.  A bare file
+name is relative to `.`; a value ending in `/` names no file and is refused
+when the configuration is read (so are `media_record_raw` and
+`media_record_iso` values ending in `/`).  The writer creates the directories.  The first part
+is exactly that path; each later part inserts its number before the extension
+(`program.ts` → `program-0002.ts`, `program` → `program-0002`).  I/O runs on a
+writer thread, never on the event loop, and reload closes the current part
+cleanly.
 
 ### `media_record_raw <file>;`
 
 Records the RAW tap: transport bytes exactly as they arrived, before demux and
 before selection.  Useful when the question is "did the publisher send that".
-The parts are named like `media_record`'s, and it is one file for every program
-as well.
+The parts are named like `media_record`'s, but the tap is upstream of any
+program, so it is one file for every program.
 
 ### `media_record_iso <application/stream> <file>;`
 

@@ -11,14 +11,19 @@
  *   offset = last_program_dts + 1 - first_new_source_dts
  *   program_dts = source_dts + offset
  *
- * and the composition offset must be preserved:
+ * where last_program_dts is the highest program DTS of any track, and the
+ * composition offset must be preserved:
  *
  *   program_pts - program_dts == source_pts - source_dts
  *
- * The first frame of a program maps to 0.  A source clock discontinuity inside
- * one generation (a mapped DTS that would not advance) causes a re-anchor
- * instead of a regression: program time never goes backwards, and the counter
- * records the re-anchor.
+ * One offset serves every track, so the tracks stay aligned.  The first
+ * frame of a program maps to 0.  Monotonicity is checked per track lane
+ * (media_type): interleaved audio and video carry DTS values that need not
+ * advance across tracks, and they pass through unchanged.  A source clock
+ * discontinuity inside one generation (a mapped DTS that would not advance
+ * past its own lane's last, or that falls before 0) causes a re-anchor after
+ * every lane instead of a regression: no track's program time goes
+ * backwards, and the counter records the re-anchor.
  *
  * Timestamps are the raw 33-bit PES values; unwrapping and PCR-based pacing
  * belong to the caller, not here.
@@ -30,7 +35,7 @@ void ngx_media_timeline_init(ngx_media_timeline_t *timeline);
 void ngx_media_timeline_discontinuity(ngx_media_timeline_t *timeline);
 
 ngx_int_t ngx_media_timeline_map(ngx_media_timeline_t *timeline,
-    int64_t source_pts, int64_t source_dts, int64_t *program_pts,
-    int64_t *program_dts);
+    ngx_uint_t media_type, int64_t source_pts, int64_t source_dts,
+    int64_t *program_pts, int64_t *program_dts);
 
 #endif /* NGX_MEDIA_TIMELINE_H */

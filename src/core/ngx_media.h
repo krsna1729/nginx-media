@@ -68,15 +68,23 @@ typedef struct {
     ngx_uint_t  switchback;        /* NGX_MEDIA_SWITCHBACK_* */
 } ngx_media_selector_t;
 
-/* timeline (goal doc 7): program time must stay monotonic across switches */
+/*
+ * timeline (goal doc 7): program time must stay monotonic across switches.
+ * Monotonicity is per lane - one lane per NGX_MEDIA_TYPE_*, lane 0 for any
+ * other type - because interleaved audio and video legitimately carry DTS
+ * values that do not advance across tracks; the offset is shared so the
+ * tracks stay aligned.
+ */
+#define NGX_MEDIA_TIMELINE_LANES  4
+
 typedef struct {
     int64_t   offset;            /* program_dts = source_dts + offset */
-    int64_t   last_program_dts;
-    int64_t   last_program_pts;
+    int64_t   last_program_dts;  /* the highest program DTS of any lane */
+    int64_t   lane_dts[NGX_MEDIA_TIMELINE_LANES];
     uint64_t  switches;
     uint64_t  resyncs;           /* re-anchors caused by source discontinuities */
+    unsigned  lanes:NGX_MEDIA_TIMELINE_LANES;  /* lanes with a program DTS */
     unsigned  anchored:1;
-    unsigned  has_program:1;
 } ngx_media_timeline_t;
 
 /*

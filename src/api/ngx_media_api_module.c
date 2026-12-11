@@ -4109,6 +4109,17 @@ ngx_media_api_destination_create_value(ngx_http_request_t *r,
         return NGX_HTTP_BAD_REQUEST;
     }
 
+    /*
+     * record names a type no backend carries: recording is the media_record
+     * taps.  Refused here, before anything is created, rather than accepted
+     * and then failed at start with a 500 that reads like a server fault.
+     */
+    if (type == NGX_MEDIA_DEST_RECORD) {
+        *last = ngx_snprintf(*last, end - *last,
+                             "{\"error\":\"destination_type_unsupported\"}");
+        return NGX_HTTP_BAD_REQUEST;
+    }
+
     if (ngx_media_api_json_field(r->pool, &body, "host", &host) != NGX_OK
         || host.len == 0)
     {

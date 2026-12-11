@@ -15,6 +15,7 @@
 
 #include "ngx_media_hls_segmenter.h"
 #include "ngx_media_record.h"
+#include "ngx_media_round_robin.h"
 #include "ngx_media_route.h"
 #include "ngx_media_selector.h"
 #include "ngx_media_source.h"
@@ -874,12 +875,27 @@ ngx_media_runtime_outputs_get(ngx_media_stream_t *stream, ngx_log_t *log)
     }
 
     if (policy->record_program_path.len > 0) {
+        ngx_str_t  *file = ngx_media_record_program_path(stream->pool,
+            &policy->record_program_path, &stream->application,
+            &stream->name);
+
         ngx_media_record_conf_default(&rec_conf);
 
-        rec_conf.path = policy->record_program_path;
+        if (file != NULL) {
+            rec_conf.path = *file;
+
+        } else {
+            ngx_log_error(NGX_LOG_ERR, log, 0,
+                          "media: no program recording path for %V/%V "
+                          "from \"%V\"", &stream->application,
+                          &stream->name, &policy->record_program_path);
+        }
+
         rec_conf.tap = NGX_MEDIA_RECORD_PROGRAM;
 
-        if (ngx_media_record_init(&out->program, &rec_conf, log) != NGX_OK) {
+        if (file == NULL
+            || ngx_media_record_init(&out->program, &rec_conf, log) != NGX_OK)
+        {
             ngx_media_runtime_outputs_stop(out);
             ngx_free(out);
             return NULL;
@@ -888,8 +904,8 @@ ngx_media_runtime_outputs_get(ngx_media_stream_t *stream, ngx_log_t *log)
         out->program_ready = 1;
 
         ngx_log_error(NGX_LOG_NOTICE, log, 0,
-                      "media: program recording started for %V/%V",
-                      &stream->application, &stream->name);
+                      "media: program recording started for %V/%V in %V",
+                      &stream->application, &stream->name, file);
     }
 
     if (policy->record_iso_path.len > 0) {
@@ -2376,18 +2392,154 @@ ngx_media_runtime_wakeup(void)
     ngx_media_runtime_stats.wakeups++;
 }
 
+/*
+ * One stream of a visit, under the visit's shared budget.  The registry walk
+ * is round-robin: a visit that runs out of budget resumes at the first stream
+ * it did not serve, so the streams after the stop are not starved by the
+ * ones before it.
+ */
+typedef struct {
+    ngx_log_t                   *log;
+    ngx_media_policy_t          *policy;
+    ngx_msec_t                   now;
+    ngx_media_runtime_budget_t  *budget;
+} ngx_media_runtime_visit_ctx_t;
+
+static ngx_uint_t
+ngx_media_runtime_visit_stream(ngx_queue_t *q, void *data)
+{
+    ngx_media_runtime_visit_ctx_t  *ctx = data;
+    ngx_media_registry_entry_t     *entry;
+    ngx_media_selector_result_t     res;
+    ngx_media_stream_t             *stream;
+    ngx_media_policy_t             *policy = ctx->policy;
+    ngx_log_t                      *log = ctx->log;
+    ngx_msec_t                      now = ctx->now;
+    uint64_t                        before = 0;
+
+    if (!ngx_media_runtime_budget_ready(ctx->budget)) {
+        return NGX_MEDIA_RR_STOP_BEFORE;
+    }
+
+    entry = ngx_queue_data(q, ngx_media_registry_entry_t, link);
+    stream = &entry->stream;
+
+    /* only the owner drives a program's selection and outputs */
+    if (!ngx_media_route_is_owner((ngx_cycle_t *) ngx_cycle,
+                                  ngx_media_owner_hash(&stream->application,
+                                                       &stream->name)))
+    {
+        return NGX_MEDIA_RR_NEXT;
+    }
+
+    if (ngx_media_runtime_timer_visit) {
+        /*
+         * Refresh our claim on the stream.  Ownership is recorded in a
+         * shared directory with a heartbeat, and a record whose heartbeat
+         * has gone stale is reclaimable by another worker.  Heartbeats
+         * therefore belong to the periodic visit, not to media rate.
+         */
+        if (ngx_media_runtime_owners != NULL) {
+            uint64_t  hash = ngx_media_owner_hash(&stream->application,
+                                                  &stream->name);
+
+            (void) ngx_media_owner_dir_heartbeat(
+                ngx_media_runtime_owners, hash, (ngx_uint_t) ngx_worker,
+                stream->generation, stream->program_frames,
+                ngx_media_stream_source_count(stream));
+        }
+        before = stream->switches;
+        (void) ngx_media_selector_run(stream, now, &res);
+
+        if (now - ngx_media_runtime_last_idle_log >= 1000) {
+            ngx_log_debug6(NGX_LOG_DEBUG_EVENT, log, 0,
+                           "media: selector tick stream=%V/%V active=%V "
+                           "active_healthy=%ui best=%ui emergency=%ui",
+                           &stream->application, &stream->name,
+                           stream->active != NULL ? &stream->active->id
+                                                  : &ngx_media_runtime_none,
+                           res.active_eligible, res.best != NULL,
+                           res.emergency != NULL);
+        }
+    }
+    {
+        ngx_media_runtime_outputs_t  *out = NULL;
+
+        /*
+         * Prepared when the policy has a file consumer (HLS, recording,
+         * a transform), or when a destination asked for the preparation
+         * on demand - an SRT destination on a program with neither.
+         */
+        if (policy != NULL
+            && (policy->hls_path.len > 0
+                || policy->record_program_path.len > 0
+                || policy->record_iso_path.len > 0
+                || policy->transform_executor.executable.len > 0))
+        {
+            out = ngx_media_runtime_outputs_get(stream, log);
+
+        } else {
+            out = ngx_media_runtime_outputs_find(stream);
+        }
+
+        if (out != NULL) {
+            ngx_media_runtime_hls_limits(out, now);
+            ngx_media_runtime_outputs_drain(out, log, ctx->budget);
+        }
+    }
+
+    if (stream->active != NULL && stream->active->tracks != NULL) {
+        ngx_media_runtime_prepare_drain(stream, log, ctx->budget);
+    }
+
+    if (ctx->budget->exhausted) {
+        return NGX_MEDIA_RR_STOP_AFTER;
+    }
+
+    if (ngx_media_runtime_timer_visit) {
+        /*
+         * A source whose transport is up but which is not carrying media
+         * yet is reconnecting (goal doc 28).  Selector and liveness
+         * accounting stay at the periodic cadence.
+         */
+        {
+            ngx_queue_t       *sq;
+            ngx_media_source_t *source;
+
+            for (sq = ngx_queue_head(&stream->sources);
+                 sq != (ngx_queue_t *) &stream->sources;
+                 sq = sq->next)
+            {
+                source = ngx_queue_data(sq, ngx_media_source_t, queue);
+
+                if (source->state == NGX_MEDIA_SOURCE_AWAITING_SYNC) {
+                    ngx_media_runtime_stats.reconnecting++;
+                }
+            }
+        }
+
+        if (stream->switches != before) {
+            ngx_log_error(NGX_LOG_NOTICE, log, 0,
+                          "media: selector switched stream=%V/%V "
+                          "active=%V generation=%ui switches=%uL",
+                          &stream->application, &stream->name,
+                          stream->active != NULL ? &stream->active->id
+                                                 : &ngx_media_runtime_none,
+                          stream->generation, stream->switches);
+        }
+    }
+
+    return NGX_MEDIA_RR_NEXT;
+}
+
 static ngx_uint_t
 ngx_media_runtime_visit(ngx_log_t *log)
 {
-    ngx_media_registry_t        *registry;
-    ngx_media_registry_entry_t  *entry;
-    ngx_media_selector_result_t  res;
-    ngx_media_stream_t          *stream;
-    ngx_media_policy_t          *policy;
-    ngx_msec_t                   now;
-    ngx_media_runtime_budget_t   budget;
-    ngx_queue_t                 *q;
-    uint64_t                     before = 0;
+    ngx_media_registry_t           *registry;
+    ngx_media_policy_t             *policy;
+    ngx_msec_t                      now;
+    ngx_media_runtime_budget_t      budget;
+    ngx_media_runtime_visit_ctx_t   ctx;
 
     if (ngx_media_runtime_in_tick) {
         return 0;
@@ -2493,122 +2645,13 @@ ngx_media_runtime_visit(ngx_log_t *log)
         ngx_media_registry_drain(registry, log);
     }
 
-    for (q = ngx_queue_head(&registry->entries);
-         q != (ngx_queue_t *) &registry->entries;
-         q = q->next)
-    {
-        if (!ngx_media_runtime_budget_ready(&budget)) {
-            break;
-        }
+    ctx.log = log;
+    ctx.policy = policy;
+    ctx.now = now;
+    ctx.budget = &budget;
 
-        entry = ngx_queue_data(q, ngx_media_registry_entry_t, link);
-        stream = &entry->stream;
-
-        /* only the owner drives a program's selection and outputs */
-        if (!ngx_media_route_is_owner((ngx_cycle_t *) ngx_cycle,
-                                      ngx_media_owner_hash(&stream->application,
-                                                           &stream->name)))
-        {
-            continue;
-        }
-
-        if (ngx_media_runtime_timer_visit) {
-            /*
-             * Refresh our claim on the stream.  Ownership is recorded in a
-             * shared directory with a heartbeat, and a record whose heartbeat
-             * has gone stale is reclaimable by another worker.  Heartbeats
-             * therefore belong to the periodic visit, not to media rate.
-             */
-            if (ngx_media_runtime_owners != NULL) {
-                uint64_t  hash = ngx_media_owner_hash(&stream->application,
-                                                      &stream->name);
-
-                (void) ngx_media_owner_dir_heartbeat(
-                    ngx_media_runtime_owners, hash, (ngx_uint_t) ngx_worker,
-                    stream->generation, stream->program_frames,
-                    ngx_media_stream_source_count(stream));
-            }
-            before = stream->switches;
-            (void) ngx_media_selector_run(stream, now, &res);
-
-            if (now - ngx_media_runtime_last_idle_log >= 1000) {
-                ngx_log_debug6(NGX_LOG_DEBUG_EVENT, log, 0,
-                               "media: selector tick stream=%V/%V active=%V "
-                               "active_healthy=%ui best=%ui emergency=%ui",
-                               &stream->application, &stream->name,
-                               stream->active != NULL ? &stream->active->id
-                                                      : &ngx_media_runtime_none,
-                               res.active_eligible, res.best != NULL,
-                               res.emergency != NULL);
-            }
-        }
-        {
-            ngx_media_runtime_outputs_t  *out = NULL;
-
-            /*
-             * Prepared when the policy has a file consumer (HLS, recording,
-             * a transform), or when a destination asked for the preparation
-             * on demand - an SRT destination on a program with neither.
-             */
-            if (policy != NULL
-                && (policy->hls_path.len > 0
-                    || policy->record_program_path.len > 0
-                    || policy->record_iso_path.len > 0
-                    || policy->transform_executor.executable.len > 0))
-            {
-                out = ngx_media_runtime_outputs_get(stream, log);
-
-            } else {
-                out = ngx_media_runtime_outputs_find(stream);
-            }
-
-            if (out != NULL) {
-                ngx_media_runtime_hls_limits(out, now);
-                ngx_media_runtime_outputs_drain(out, log, &budget);
-            }
-        }
-
-        if (stream->active != NULL && stream->active->tracks != NULL) {
-            ngx_media_runtime_prepare_drain(stream, log, &budget);
-        }
-
-        if (budget.exhausted) {
-            break;
-        }
-
-        if (ngx_media_runtime_timer_visit) {
-            /*
-             * A source whose transport is up but which is not carrying media
-             * yet is reconnecting (goal doc 28).  Selector and liveness
-             * accounting stay at the periodic cadence.
-             */
-            {
-                ngx_queue_t       *sq;
-                ngx_media_source_t *source;
-
-                for (sq = ngx_queue_head(&stream->sources);
-                     sq != (ngx_queue_t *) &stream->sources;
-                     sq = sq->next)
-                {
-                    source = ngx_queue_data(sq, ngx_media_source_t, queue);
-
-                    if (source->state == NGX_MEDIA_SOURCE_AWAITING_SYNC) {
-                        ngx_media_runtime_stats.reconnecting++;
-                    }
-                }
-            }
-
-            if (stream->switches != before) {
-                ngx_log_error(NGX_LOG_NOTICE, log, 0,
-                              "media: selector switched stream=%V/%V "
-                              "active=%V generation=%ui switches=%uL",
-                              &stream->application, &stream->name,
-                              stream->active != NULL ? &stream->active->id
-                                                     : &ngx_media_runtime_none,
-                              stream->generation, stream->switches);
-            }
-        }
-    }
+    ngx_media_rr_walk(&registry->visit, &registry->entries,
+                      ngx_media_runtime_visit_stream, &ctx);
 
     {
         ngx_msec_t  service = ngx_media_runtime_clock_msec() - budget.started;

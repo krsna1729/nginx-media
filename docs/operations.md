@@ -111,6 +111,12 @@ grows at the difference.  A `delay_ms` that stays above the interval, or
 first thing to look at; by the time fanout delay has moved, the worker has
 already been late for a while.
 
+A visit is bounded by a media-unit, byte and service-time budget, and a visit
+that runs out reposts itself.  The walk over the worker's streams is
+round-robin: the next visit starts at the first stream the last one did not
+serve, so under load every program is served in turn rather than the first few
+on every visit and the rest never.
+
 ### The feed backlog is the slack being spent
 
 `nginx_media_stream_feed_units` and `nginx_media_stream_feed_bytes` are the
@@ -1263,13 +1269,10 @@ responsibility.
   that is the operator's decision.
 - It does not route the control plane between workers.  Routes act on the
   registry of the worker that accepts them.
-- It does not produce one *recording* per program.  HLS output is per program -
-  `media_hls <root>` writes each program's playlist and segments into
-  `<root>/<application>/<name>` - but `media_record` and `media_record_raw` name
-  one file for every program, so two programs carrying media at once write the
-  same recording path and the second truncates the first.  A deployment with
-  several programs that both record wants separate instances, or a recording
-  destination per program once one exists.
+- It does not produce one *raw recording* per program.  `media_record` writes
+  each program to `<dir>/<application>/<name>/<file>`, as `media_hls` lays out
+  programs, but `media_record_raw` records transport bytes before any program
+  exists, so it names one file for every program.
 - It does not segment per destination.  A stream has one segmenter, shared
   by the local origin and every HLS push destination, and it follows the
   strictest destination (shortest duration, tightest maximum, longest window);
@@ -1280,9 +1283,9 @@ responsibility.
   drop, transport-error, backpressure, reconnect, deadline and queue metrics
   are worker-local; the emergency switch count is only in the detail JSON —
   both limits are described above.
-- It does not carry a `record` destination.  The type is accepted by the API and
-  fails to start, because no backend is registered for it in this build;
-  recording is the static taps (`media_record`, `media_record_raw`,
+- It does not carry a `record` destination.  The API refuses the type with
+  `400 destination_type_unsupported`, because no backend carries it in this
+  build; recording is the static taps (`media_record`, `media_record_raw`,
   `media_record_iso`) applied to every stream.
 - It does not do per-publisher SRT encryption.  A listener carries one
   passphrase, because a stream id only becomes readable after the handshake

@@ -128,6 +128,23 @@ WIDTH_B=640
 echo "== config test"
 "$NGINX" -p "$RUN" -c conf/nginx.conf -t
 
+# a recording names a file: a directory is refused when the config is read,
+# not left to fail every program's output setup at run time
+for bad in "media_record $RUN/rec/;" "media_record /;" \
+           "media_record_raw $RUN/rec/;" "media_record_iso encoder-a $RUN/rec/;"
+do
+    grep -v '^media_record' "$RUN/conf/nginx.conf" \
+        | sed "1i $bad" > "$RUN/conf/bad.conf"
+
+    if BAD_OUT="$("$NGINX" -p "$RUN" -c conf/bad.conf -t 2>&1)"; then
+        echo "'$bad' was accepted" >&2
+        exit 1
+    fi
+
+    printf '%s' "$BAD_OUT" | grep -q 'must name a file, not a directory' \
+        || { echo "'$bad' failed for another reason: $BAD_OUT" >&2; exit 1; }
+done
+
 echo "== starting nginx"
 "$NGINX" -p "$RUN" -c conf/nginx.conf
 
@@ -233,15 +250,20 @@ check_playlist() {
 
     [ -f "$playlist" ] || { echo "$label: no playlist" >&2; return 1; }
 
-    dseq="$(sed -n 's/^#EXT-X-DISCONTINUITY-SEQUENCE:\([0-9]*\).*/\1/p' \
-        "$playlist" | head -1)"
-    disc="$(grep -c '^#EXT-X-DISCONTINUITY$' "$playlist" || true)"
+    # One snapshot of the playlist for every check below: the segmenter
+    # rewrites it as it cuts, and a count taken from one version and checked
+    # against the next fails when a discontinuity slides out of the window.
+    body="$(cat "$playlist")"
 
-    grep -q '^#EXTM3U' "$playlist" \
+    dseq="$(sed -n 's/^#EXT-X-DISCONTINUITY-SEQUENCE:\([0-9]*\).*/\1/p' \
+        <<< "$body" | head -1)"
+    disc="$(grep -c '^#EXT-X-DISCONTINUITY$' <<< "$body" || true)"
+
+    grep -q '^#EXTM3U' <<< "$body" \
         || { echo "$label: no playlist header" >&2; return 1; }
-    grep -q '^#EXT-X-TARGETDURATION:' "$playlist" \
+    grep -q '^#EXT-X-TARGETDURATION:' <<< "$body" \
         || { echo "$label: no target duration" >&2; return 1; }
-    grep -q '^#EXT-X-MEDIA-SEQUENCE:' "$playlist" \
+    grep -q '^#EXT-X-MEDIA-SEQUENCE:' <<< "$body" \
         || { echo "$label: no media sequence" >&2; return 1; }
 
     # one discontinuity per switch, including the ones the window has passed
@@ -249,13 +271,8 @@ check_playlist() {
         || { echo "$label: announced $(( ${dseq:-0} + disc )) discontinuities for $expected switch(es)" >&2
              return 1; }
 
-    target="$(sed -n 's/^#EXT-X-TARGETDURATION:\([0-9]*\).*/\1/p' "$playlist" | head -1)"
-    seq="$(sed -n 's/^#EXT-X-MEDIA-SEQUENCE:\([0-9]*\).*/\1/p' "$playlist" | head -1)"
-
-    # one snapshot of the playlist for the segment list and the tags: the
-    # segmenter rewrites it as it cuts, and both must describe the same
-    # version of it
-    body="$(cat "$playlist")"
+    target="$(sed -n 's/^#EXT-X-TARGETDURATION:\([0-9]*\).*/\1/p' <<< "$body" | head -1)"
+    seq="$(sed -n 's/^#EXT-X-MEDIA-SEQUENCE:\([0-9]*\).*/\1/p' <<< "$body" | head -1)"
 
     uris="$(printf '%s\n' "$body" | grep -E '\.ts$')"
     n="$(printf '%s\n' "$uris" | grep -c . || true)"
@@ -376,7 +393,7 @@ check_playlist() {
                 bad = 1;
             }
         }
-        END { exit bad }' "$playlist" \
+        END { exit bad }' <<< "$body" \
         || { echo "$label: a segment exceeds EXT-X-TARGETDURATION" >&2; return 1; }
 
     # every tag sits between two segments, never before the first or after the
@@ -395,7 +412,7 @@ check_playlist() {
                 exit 1;
             }
             exit 0;
-        }' "$playlist" \
+        }' <<< "$body" \
         || { echo "$label: a discontinuity is not placed at a segment boundary" >&2
              return 1; }
 }
@@ -479,7 +496,9 @@ cat "$RUN/hls/live/news/index.m3u8"
 check_playlist 2 "after the switch back"
 
 echo "== recordings"
-for f in "$RUN/rec/program.ts" "$RUN/rec/iso-a.ts"; do
+# media_record names one file; each program records it under its own
+# <dir>/<application>/<name>/, so live/news's part 1 is rec/live/news/program.ts
+for f in "$RUN/rec/live/news/program.ts" "$RUN/rec/iso-a.ts"; do
     [ -s "$f" ] || { echo "$f is missing" >&2; exit 1; }
 
     REC_PROBE="$(ffprobe -hide_banner -loglevel error -show_entries \
@@ -499,7 +518,7 @@ done
 RAW_SIZE="$(stat -c %s "$RUN/rec/raw.ts")"
 [ "$RAW_SIZE" -gt 100000 ] || { echo "raw recording too small: $RAW_SIZE" >&2; exit 1; }
 
-PROGRAM_SIZE="$(stat -c %s "$RUN/rec/program.ts")"
+PROGRAM_SIZE="$(stat -c %s "$RUN/rec/live/news/program.ts")"
 echo "   program=$PROGRAM_SIZE bytes raw=$RAW_SIZE bytes segments=$SEGMENTS"
 
 echo "== the PROGRAM recording must hold exactly what went to air"
@@ -508,7 +527,7 @@ echo "== the PROGRAM recording must hold exactly what went to air"
 # busy, so the decoder logs errors about the gaps; only the CSV matters here.
 ffprobe -hide_banner -loglevel error -select_streams v:0 \
     -show_entries frame=pkt_dts_time,key_frame,width -of csv=p=0 \
-    "$RUN/rec/program.ts" > "$RUN/program.frames" 2>/dev/null
+    "$RUN/rec/live/news/program.ts" > "$RUN/program.frames" 2>/dev/null
 
 FRAMES="$(wc -l < "$RUN/program.frames")"
 [ "$FRAMES" -gt 0 ] || { echo "the program recording has no video frames" >&2; exit 1; }
