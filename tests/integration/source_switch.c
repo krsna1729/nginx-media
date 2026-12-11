@@ -285,8 +285,11 @@ main(int argc, char **argv)
         uint64_t            frames = 0, regressions = 0, video_regressions = 0;
         uint64_t            video_frames = 0;
         uint64_t            keyframe_at_switch = 0, keyframe_at_switch2 = 0;
-        int64_t             first_dts = 0, last_dts = 0, last = 0;
+        int64_t             first_dts = 0, last_dts = 0;
         int64_t             last_video = 0;
+        /* per track: interleaved tracks need not advance together */
+        int64_t             last[NGX_MEDIA_TIMELINE_LANES] = { 0 };
+        ngx_uint_t          seen = 0, lane;
 
         ngx_media_feed_cursor_init(&stream.program_feed, &cursor);
         cursor.next_sequence = ngx_media_feed_tail(&stream.program_feed);
@@ -306,7 +309,10 @@ main(int argc, char **argv)
                     first_dts = out[i].dts;
                 }
 
-                if (frames > 0 && out[i].dts < last) {
+                lane = out[i].media_type < NGX_MEDIA_TIMELINE_LANES
+                       ? out[i].media_type : 0;
+
+                if ((seen & (1u << lane)) && out[i].dts < last[lane]) {
                     regressions++;
                 }
 
@@ -328,7 +334,8 @@ main(int argc, char **argv)
                     keyframe_at_switch2 = 1;
                 }
 
-                last = out[i].dts;
+                last[lane] = out[i].dts;
+                seen |= 1u << lane;
                 last_dts = out[i].dts;
                 frames++;
             }
