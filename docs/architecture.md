@@ -364,8 +364,10 @@ highest-priority eligible source, and priority is assigned by the control plane
 when it creates that source, never from an encoder-supplied stream id field.
 
 Program: the timeline maps the selected source onto program timestamps by
-composition offset, preserving `pts - dts`, and every switch bumps the
-generation so downstream taps can resynchronize on a keyframe.
+one offset shared by every track, preserving `pts - dts`; each track's DTS must
+advance on its own (interleaved audio and video need not advance together), and
+every switch bumps the generation so downstream taps can resynchronize on a
+keyframe.
 
 Output: the program is prepared once (TS multiplex for SRT/record taps, FLV for
 RTMP, fragmented MPEG-TS for HLS) and each destination consumes its own bounded

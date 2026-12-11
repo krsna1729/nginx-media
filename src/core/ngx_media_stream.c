@@ -520,8 +520,8 @@ ngx_media_stream_write_program(ngx_media_stream_t *stream,
     ngx_media_frame_t  mapped;
     int64_t            pts, dts;
 
-    if (ngx_media_timeline_map(&stream->timeline, frame->pts, frame->dts,
-                               &pts, &dts) != NGX_OK)
+    if (ngx_media_timeline_map(&stream->timeline, frame->media_type,
+                               frame->pts, frame->dts, &pts, &dts) != NGX_OK)
     {
         return NGX_ERROR;
     }
