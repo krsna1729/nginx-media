@@ -568,10 +568,12 @@ ngx_media_srt_thread(void *data)
         }
     }
 
-    if (accepting && ingest->draining) {
+    if (accepting && ingest->draining && ingest->conf.shared) {
         /*
          * The drain was marked but the loop stopped before it saw it: release
-         * now, so the listener goes first and the release is reported.
+         * now, so the listener goes first and the release is reported.  A
+         * per-worker port takes the silent path below: its release line
+         * would say the sessions keep draining, and they are closed here.
          */
         ngx_media_srt_ingest_release(ingest, poll, listener);
         ngx_media_srt_sessions_close_requested(ingest, poll);
