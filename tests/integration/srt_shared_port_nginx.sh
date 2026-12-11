@@ -31,10 +31,14 @@
 #
 #   what a reload does to live sessions, measured
 #     publishers carrying media at the moment of a reload, a reload, and the
-#     answer: each one of them fails, in the same second.  This is the
-#     constraint the mode carries, and the reason it is not the default.
-#     The same measurement is taken on a media_srt_listen endpoint, so the
-#     comparison in docs/operations.md is a measurement rather than a claim.
+#     answer: the old generation closes every session it holds as it
+#     releases the port (its log counts them), each publisher fails, and the
+#     old workers exit instead of draining.  Which flows the kernel re-hashes
+#     off an old socket is a hash, so a session it happened to keep would
+#     otherwise outlive the reload by chance.  This is the constraint the
+#     mode carries, and the reason it is not the default.  The same
+#     measurement is taken on a media_srt_listen endpoint, so the comparison
+#     in docs/operations.md is a measurement rather than a claim.
 #
 #   the one bind failure the mode can report
 #     changing media_srt_listen into media_srt_listen_shared and reloading
@@ -540,6 +544,21 @@ done
 RELOAD_AT=$SECONDS
 "$NGINX" -p "$SHARED" -c conf/nginx.conf -s reload
 
+# The old generation closes the sessions it holds as it releases the port.
+# Which flows the kernel re-hashes off an old worker's socket when the new
+# generation joins the group is a hash: one it keeps would otherwise outlive
+# the reload by chance and hold that worker, and its socket, in the group
+# until its publisher stopped.  So the count is the assertion, not the luck
+# of the hash: every session of the old generation, closed at release.
+RELEASE_ERE="shared srt listener 127.0.0.1:$SHR_SRT_PORT released for the worker the reload started"
+wait_for "$SHR_LOG" "$RELEASE_ERE" "$WORKERS" \
+    || fail "$(grep -cE "$RELEASE_ERE" "$SHR_LOG" || true) of $WORKERS old workers released the shared endpoint"
+CLOSED="$(grep -E "$RELEASE_ERE" "$SHR_LOG" \
+    | sed -n 's/.* \([0-9][0-9]*\) session(s) closed.*/\1/p' \
+    | awk '{ n += $1 } END { print n + 0 }')"
+[ "$CLOSED" -eq "$STREAMS" ] \
+    || fail "the old generation closed $CLOSED of its $STREAMS sessions as it released the port"
+
 # A publisher still running after this window was not touched by the reload.
 DEADLINE=$(( SECONDS + 15 ))
 while :; do
@@ -556,6 +575,17 @@ DEAD_N=$(( STREAMS - STILL_N ))
 [ "$STILL_N" -eq 0 ] \
     || fail "$STILL_N of $STREAMS publishers were still running $ELAPSED s after the reload," \
             " which contradicts what the mode announces and what docs/operations.md says"
+
+# With nothing left to drain, the old generation leaves the group now rather
+# than whenever its last publisher stops - when its exit would re-hash every
+# flow the new generation had accepted in the meantime.
+for pid in $BOUND; do
+    while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$DEADLINE" ]; do
+        sleep 0.1
+    done
+    ! kill -0 "$pid" 2>/dev/null \
+        || fail "old worker $pid was still running $(( SECONDS - RELOAD_AT )) s after the reload"
+done
 
 # the status of each one, now that they have all exited: a publisher that was
 # cut off fails (ffmpeg exits non-zero), it does not finish
@@ -574,6 +604,7 @@ done
 
 PUBS=()
 
+echo "   the old generation closed all $STREAMS sessions as it released the port, and exited"
 echo "   all $STREAMS live publishers failed within ${ELAPSED}s of the reload"
 echo "   a publisher's own log says: $(grep -m1 'Input/output error' "$RUN/pub-sh0.log" | tr -s ' ' || echo '(nothing)')"
 
