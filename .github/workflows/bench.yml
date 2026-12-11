@@ -57,24 +57,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Take ownership of the apt archive dir
-        run: sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
-
-      - name: Cache apt archives
-        uses: actions/cache@v6
-        with:
-          path: /var/cache/apt/archives
-          key: apt-bench-${{ runner.os }}-${{ hashFiles('.github/workflows/*.yml') }}
-          restore-keys: |
-            apt-bench-${{ runner.os }}-
-
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config cmake ninja-build gdb \
-            libpcre2-dev zlib1g-dev libssl-dev libc-ares-dev \
-            ffmpeg libsrt-openssl-dev iproute2
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            build-essential pkg-config cmake ninja-build gdb
+            libpcre2-dev zlib1g-dev libssl-dev libc-ares-dev ffmpeg
+            libsrt-openssl-dev iproute2
 
       - name: Cache the pinned nginx source
         uses: actions/cache@v6
@@ -171,16 +160,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Take ownership of the apt archive dir
-        run: sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
-
       - name: Install benchmark dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config cmake ninja-build \
-            libpcre2-dev zlib1g-dev libssl-dev libc-ares-dev \
-            ffmpeg libsrt-openssl-dev iproute2
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            build-essential pkg-config cmake ninja-build libpcre2-dev
+            zlib1g-dev libssl-dev libc-ares-dev ffmpeg
+            libsrt-openssl-dev iproute2
 
       - name: Build historical benchmark prerequisites
         run: |

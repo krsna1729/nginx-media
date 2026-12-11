@@ -831,10 +831,16 @@ another has none.  When that happens it is that worker's log that says
 
 **What it costs is membership.**  `SO_REUSEPORT` re-hashes a flow when the set
 of sockets bound to the port changes, and a flow re-hashed onto a process that
-has no session state for it dies.  Measured in the mode itself, four workers
+has no session state for it dies.  A flow the hash happens to keep on its old
+socket would survive - and keep that old worker, and its socket, in the group
+until its publisher stopped, when the worker's exit would re-hash every flow
+the new generation had accepted since.  So on the shared port an old worker
+does not drain: as it releases the port it closes every session it holds
+(`media: shared srt listener ... released for the worker the reload started,
+N session(s) closed`) and exits.  Measured in the mode itself, four workers
 and eight publishers carrying media, one `nginx -s reload`: **all eight
-failed**, within two seconds of the signal, each encoder reporting a failed
-submit.  Nothing survived, and nothing reconnects by itself.
+failed**, each encoder reporting a failed submit, and the old generation
+exited.  Nothing survived, and nothing reconnects by itself.
 
 The same measurement on a `media_srt_listen` endpoint - one endpoint per
 worker - ends the live publisher's session too: a session is worker state and

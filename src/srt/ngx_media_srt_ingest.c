@@ -248,6 +248,66 @@ ngx_media_srt_sessions_close_requested(ngx_media_srt_ingest_t *ingest,
 }
 
 /*
+ * A graceful shutdown has begun.  Stop accepting: a publisher taken now would
+ * be dropped when this worker exits.
+ *
+ * On a worker's own endpoint the sessions already accepted are left alone -
+ * they keep running, and with them the transport's socket on the port, so the
+ * worker a reload started may have to wait for this one to go.
+ *
+ * On the shared endpoint they are closed here.  The replacement generation
+ * has already joined the SO_REUSEPORT group, and the kernel re-hashed every
+ * flow: one moved to another socket is dead already, and one the hash happens
+ * to keep on this socket would outlive the reload by chance, hold this worker
+ * and its socket in the group until its publisher stops, and then re-hash
+ * every flow the new generation accepted in the meantime when this worker
+ * finally exits.  Closing them now makes the reload end every session, which
+ * is what the mode announces, and lets this worker leave the group at once.
+ */
+static void
+ngx_media_srt_ingest_release(ngx_media_srt_ingest_t *ingest,
+    ngx_media_srt_poll_t *poll, ngx_media_srt_listener_t *listener)
+{
+    ngx_uint_t  i, sessions = 0;
+
+    ngx_media_srt_poll_remove_listener(poll, listener);
+    ngx_media_srt_listen_stop(listener);
+
+    while (!ngx_atomic_cmp_set(&ingest->sessions_lock, 0, 1)) {
+        /* spin */
+    }
+
+    for (i = 0; i < NGX_MEDIA_SRT_MAX_SESSIONS; i++) {
+        if (ingest->sessions[i].session != NULL) {
+            sessions++;
+
+            if (ingest->conf.shared) {
+                ingest->sessions[i].close_requested = 1;
+            }
+        }
+    }
+
+    (void) ngx_atomic_cmp_set(&ingest->sessions_lock, 1, 0);
+
+    if (ingest->log == NULL) {
+        return;
+    }
+
+    if (ingest->conf.shared) {
+        ngx_log_error(NGX_LOG_NOTICE, ingest->log, 0,
+                      "media: shared srt listener %V:%ui released for the "
+                      "worker the reload started, %ui session(s) closed",
+                      &ingest->conf.host, ingest->conf.port, sessions);
+        return;
+    }
+
+    ngx_log_error(NGX_LOG_NOTICE, ingest->log, 0,
+                  "media: srt listener %V:%ui released for the worker the "
+                  "reload started, %ui session(s) still draining",
+                  &ingest->conf.host, ingest->conf.port, sessions);
+}
+
+/*
  * Binds the listener, waiting out the worker a reload is replacing.
  *
  * nginx starts the replacement worker before the worker it replaces has
@@ -414,33 +474,8 @@ ngx_media_srt_thread(void *data)
     while (!ingest->stop) {
 
         if (ingest->draining && accepting) {
-            ngx_uint_t  draining = 0;
-
-            /*
-             * A graceful shutdown has begun.  Stop accepting: a publisher
-             * taken now would be dropped when this worker exits.  The
-             * sessions already accepted are left alone - they keep running,
-             * and with them the transport's socket on the port, so the
-             * worker a reload started may have to wait for this one to go.
-             */
             accepting = 0;
-
-            ngx_media_srt_poll_remove_listener(poll, listener);
-            ngx_media_srt_listen_stop(listener);
-
-            for (i = 0; i < NGX_MEDIA_SRT_MAX_SESSIONS; i++) {
-                if (ingest->sessions[i].session != NULL) {
-                    draining++;
-                }
-            }
-
-            if (ingest->log != NULL) {
-                ngx_log_error(NGX_LOG_NOTICE, ingest->log, 0,
-                              "media: srt listener %V:%ui released for the "
-                              "worker the reload started, %ui session(s) "
-                              "still draining",
-                              &ingest->conf.host, ingest->conf.port, draining);
-            }
+            ngx_media_srt_ingest_release(ingest, poll, listener);
         }
 
         /* Requests must not depend on a socket becoming readable. */
@@ -533,7 +568,17 @@ ngx_media_srt_thread(void *data)
         }
     }
 
-    if (accepting) {
+    if (accepting && ingest->draining && ingest->conf.shared) {
+        /*
+         * The drain was marked but the loop stopped before it saw it: release
+         * now, so the listener goes first and the release is reported.  A
+         * per-worker port takes the silent path below: its release line
+         * would say the sessions keep draining, and they are closed here.
+         */
+        ngx_media_srt_ingest_release(ingest, poll, listener);
+        ngx_media_srt_sessions_close_requested(ingest, poll);
+
+    } else if (accepting) {
         /*
          * The worker is going away.  Give the listening sockets up before
          * the sessions are closed, not after: the port has to be free for the
