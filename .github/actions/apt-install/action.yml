@@ -57,7 +57,11 @@ runs:
     - name: Hand the archive back to the runner user
       if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
-      run: sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
+      run: |
+        # drop .debs the current index no longer offers, or the archive
+        # grows with every image bump
+        sudo apt-get autoclean
+        sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
 
     - name: Save apt archives
       if: steps.restore.outputs.cache-hit != 'true'
