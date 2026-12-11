@@ -379,6 +379,9 @@ Queue overrun drops bursts and resynchronizes at the next keyframe; a slow
 destination does not stall the program.  The optional stream id is announced
 to the destination.
 
+Use `relay.example.net:9100` for a hostname or `[2001:db8::1]:9100` for
+an IPv6 literal. This applies to destinations, not listener addresses.
+
 ### `media_srt_crypto <passphrase> [ctr|gcm] [0|16|24|32] [on|off];`
 
 Enables SRT encryption.  The passphrase must be 10..79 characters (the library's
@@ -426,7 +429,8 @@ that would provide it.
 ### `media_rtmp_listen <host:port>;`
 
 Accepts RTMP publishers (handshake, AMF0 command channel, FLV tags) and serves
-RTMP play requests for programs that exist.
+RTMP play requests on the program's owner worker. On another worker, playback
+returns `NetStream.Play.StreamNotFound` without routing the session.
 
 Every worker opens the listener on the same address with `SO_REUSEPORT`, so the
 kernel hashes each arriving connection onto one of them rather than funnelling

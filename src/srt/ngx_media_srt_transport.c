@@ -344,6 +344,20 @@ ngx_media_srt_connect_shared(const u_char *host, ngx_uint_t port,
 }
 
 ngx_int_t
+ngx_media_srt_session_connect_state(ngx_media_srt_session_t *session)
+{
+    if (session == NULL || ngx_media_srt_backend() == NULL) {
+        return NGX_ERROR;
+    }
+
+    if (ngx_media_srt_backend()->connect_state == NULL) {
+        return NGX_OK;
+    }
+
+    return ngx_media_srt_backend()->connect_state(session);
+}
+
+ngx_int_t
 ngx_media_srt_session_send(ngx_media_srt_session_t *session, const u_char *buf,
     size_t len, ngx_msec_t timeout_ms)
 {

@@ -171,7 +171,9 @@ ngx_media_srt_ops_t ngx_media_srt_udp_ops = {
     NULL,                                  /* no group acceptance */
     NULL,                                  /* no shared port */
     NULL,                                  /* no multiplexer groups */
-    NULL                                   /* no encryption */
+    NULL,                                  /* no encryption */
+    NULL,                                  /* connect() completes at once */
+    0                                      /* IPv4 only */
 };
 
 static ngx_int_t

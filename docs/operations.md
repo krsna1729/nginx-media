@@ -34,6 +34,28 @@ worker behind a load balancer is watching a fraction of the deployment and will
 look healthy while another worker is late.  With `worker_processes 1`, which is
 what the graph tests use, this is moot.
 
+## Destination connection behavior
+
+SRT and RTMP outputs accept hostnames, IPv4 literals and IPv6 literals.
+The production SRT caller and RTMP TCP client support both families; the
+plain UDP test double and the SRT/RTMP listener configuration remain IPv4
+only. Scoped IPv6 literals such as `fe80::1%eth0` are not supported.
+
+Numeric destinations skip DNS. Hostnames use the system resolver configuration
+and hosts file through c-ares, not the NGINX `resolver` directive. Each
+connection attempt resolves again. When an answer contains several addresses,
+attempts advance through them in a consistent order even when DNS changes
+the record order; there are no parallel dials.
+A lookup failure or connection timeout retries after one second. Cancelling
+a lookup frees its capacity without interrupting other lookups. A cancelled
+SRT handshake is closed off the sender lane; it keeps its output slot until
+that close finishes, but other destinations continue sending.
+
+RTMP playback is served by the program's owner worker. A play request reaching
+another worker gets `NetStream.Play.StreamNotFound` instead of starting a
+session that cannot deliver frames. Play requests are not routed internally;
+use a single worker for RTMP playback if clients must always reach the owner.
+
 ## What to watch
 
 ### Fanout delay is the capacity metric
@@ -1001,10 +1023,10 @@ is the whole picture for the options that bound throughput.
 | `SRTO_LATENCY` | the play-out buffer, the larger of the two sides' requests | nothing | 120 ms receive latency |
 | `SRTO_TSBPDMODE` | whether packets are held to their timestamp before the application sees them | nothing | on in live mode |
 | `SRTO_NAKREPORT` | whether a loss is reported again once the retransmission timeout expires | nothing | on in live mode |
-| `SRTO_RCVSYN` | blocking or polling reads | 0 on a polled listener, 1 on an accepted session | true |
+| `SRTO_RCVSYN` | blocking or polling reads, and whether a connect waits for its handshake | 0 on a polled listener and on a destination, 1 on an accepted session | true |
 | `SRTO_RCVTIMEO` | how long a read blocks | 1000 ms on a listener, 200 ms on each session read | −1 (infinite) |
 | `SRTO_SNDTIMEO` | how long a send blocks | 2000 ms, on a destination | −1 (infinite) |
-| `SRTO_CONNTIMEO` | how long a connect attempt takes | 2000 ms, on a destination | 3000 ms |
+| `SRTO_CONNTIMEO` | how long a connect attempt takes | 2000 ms, on a destination; the egress lane also enforces it itself, since the connect does not wait | 3000 ms |
 | `SRTO_REUSEADDR` | whether a second bind may share the port inside the process | yes on a listener | true |
 | `SRTO_GROUPCONNECT` | whether the listener accepts a group caller | 1 on a bonded listener only | 0 |
 

@@ -1169,7 +1169,18 @@ ngx_media_srt_output_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
         return "destination stream must be application/stream";
     }
 
-    colon = ngx_strlchr(value[2].data, value[2].data + value[2].len, ':');
+    colon = value[2].data;
+    if (value[2].len != 0 && *colon == '[') {
+        colon = ngx_strlchr(colon, value[2].data + value[2].len, ']');
+        if (colon != NULL) {
+            colon++;
+            if (colon == value[2].data + value[2].len || *colon != ':') {
+                colon = NULL;
+            }
+        }
+    } else {
+        colon = ngx_strlchr(colon, value[2].data + value[2].len, ':');
+    }
 
     if (colon == NULL) {
         return "destination address must be host:port";
@@ -1183,10 +1194,7 @@ ngx_media_srt_output_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
         return "destination address must be host:port";
     }
 
-    /*
-     * The transport layer takes a C string, and the configuration value is a
-     * slice of "host:port": keep a terminated copy of the host.
-     */
+    /* Own the host slice, retaining brackets on an IPv6 address. */
     out->host.data = ngx_pnalloc(cf->pool, out->host.len + 1);
 
     if (out->host.data == NULL) {
@@ -2191,17 +2199,15 @@ ngx_media_srt_handler(ngx_event_t *ev)
                 if (ingest->conf.bond_host.len > 0) {
                     ngx_log_error(NGX_LOG_EMERG, ev->log, 0,
                                   "media: srt listener failed on %V:%ui bonded "
-                                  "with %V (%s)",
+                                  "with %V",
                                   &ingest->conf.host, ingest->conf.port,
-                                  &ingest->conf.bond_host,
-                                  ngx_media_srt_last_error());
+                                  &ingest->conf.bond_host);
                     break;
                 }
 
                 ngx_log_error(NGX_LOG_EMERG, ev->log, 0,
-                              "media: srt listener failed on %V:%ui (%s)",
-                              &ingest->conf.host, ingest->conf.port,
-                              ngx_media_srt_last_error());
+                              "media: srt listener failed on %V:%ui",
+                              &ingest->conf.host, ingest->conf.port);
                 break;
 
             case NGX_MEDIA_SRT_EVENT_OPEN:

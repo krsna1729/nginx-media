@@ -36,6 +36,7 @@ CORE := ../../src/core/ngx_media_key.c \
         ../../src/srt/ngx_media_srt_udp.c \
         ../../src/srt/ngx_media_srt_output_queue.c \
         ../../src/srt/ngx_media_srt_output.c \
+        ../../src/core/ngx_media_dns.c \
         ../../src/core/ngx_media_hls_profile.c \
         ../../src/core/ngx_media_hls_push.c \
         ../../src/core/ngx_media_hls_playlist.c \
@@ -50,6 +51,7 @@ HTTP := ../../src/core/ngx_media_http.c ../../src/core/ngx_media_hls_pull.c
 HTTP_CFLAGS := $(shell pkg-config --cflags libcares)
 HTTP_LIBS := -Wl,--wrap=ares_init_options -lssl -lcrypto $(shell pkg-config --libs libcares)
 LDLIBS ?= -lpthread -lcrypto
+LDLIBS += $(shell pkg-config --libs libcares)
 PYTHON ?= python3
 COVERAGE_CC ?= gcc
 COVERAGE_CFLAGS ?= -O0 -g
@@ -83,7 +85,7 @@ build/obj/$(1)/.config: FORCE
 
 build/obj/$(1)/common/src/%.o: ../../src/%.c build/obj/$(1)/.config
 	$$(PYTHON) build_tools.py compile $$@.command.json -- $(4) \
-	    $(5) $$(CPPFLAGS) $$(WARN) $$(DEFS) $$(INCLUDES) $(6) \
+	    $(5) $$(CPPFLAGS) $$(WARN) $$(DEFS) $$(INCLUDES) $$(HTTP_CFLAGS) $(6) \
 	    -MMD -MP -MF $$(@:.o=.d) -c $$< -o $$@
 
 build/obj/$(1)/common/shim/%.o: shim/%.c build/obj/$(1)/.config

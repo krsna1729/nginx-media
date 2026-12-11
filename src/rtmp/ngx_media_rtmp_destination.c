@@ -32,6 +32,7 @@
 #include "ngx_media_rtmp_destination.h"
 #include "ngx_media_rtmp_wire.h"
 #include "ngx_media_egress_manager.h"
+#include "ngx_media_dns.h"
 
 #define NGX_MEDIA_RTMP_DEST_MAX          2048
 #define NGX_MEDIA_RTMP_DEST_CHUNK        4096
@@ -47,6 +48,7 @@
 #define NGX_MEDIA_RTMP_DEST_QUEUE_RETRY 100
 #define NGX_MEDIA_RTMP_DEST_RETRY        1000
 #define NGX_MEDIA_RTMP_DEST_STAGE        5000
+#define NGX_MEDIA_RTMP_DEST_DNS_POLL     20
 #define NGX_MEDIA_RTMP_DEST_POOL_SIZE    (32 * 1024)
 #define NGX_MEDIA_RTMP_DEST_AMF_BUFFER   2048
 
@@ -71,6 +73,7 @@
 #define NGX_MEDIA_RTMP_DEST_HANDSHAKE    2
 #define NGX_MEDIA_RTMP_DEST_COMMANDS     3
 #define NGX_MEDIA_RTMP_DEST_PUBLISHING   4
+#define NGX_MEDIA_RTMP_DEST_RESOLVING    5
 
 typedef struct ngx_media_rtmp_dest_s  ngx_media_rtmp_dest_t;
 
@@ -92,6 +95,8 @@ struct ngx_media_rtmp_dest_s {
     unsigned                     metadata_sent:1;
 
     ngx_connection_t            *connection;
+    ngx_media_dns_query_t       *dns;
+    ngx_uint_t                   dns_choice;
     ngx_pool_t                  *pool;
 
     ngx_media_rtmp_handshake_t   handshake;
@@ -170,6 +175,7 @@ static uint64_t ngx_media_rtmp_clock_usec(void);
 
 static ngx_media_rtmp_dest_t *ngx_media_rtmp_dest_alloc(void);
 static ngx_int_t ngx_media_rtmp_dest_connect(ngx_media_rtmp_dest_t *d);
+static void ngx_media_rtmp_dest_resolved(ngx_media_rtmp_dest_t *d);
 static void ngx_media_rtmp_dest_connected(ngx_media_rtmp_dest_t *d);
 static void ngx_media_rtmp_dest_release(ngx_media_rtmp_dest_t *d);
 static void ngx_media_rtmp_dest_flush(ngx_media_rtmp_dest_t *d);
@@ -670,6 +676,10 @@ ngx_media_rtmp_maintenance_handler(ngx_event_t *ev)
             }
         }
 
+        if (d->state == NGX_MEDIA_RTMP_DEST_RESOLVING && now >= d->retry_at) {
+            ngx_media_rtmp_dest_resolved(d);
+        }
+
         if (d->used && d->state == NGX_MEDIA_RTMP_DEST_PUBLISHING
             && d->retry_at != 0 && now >= d->retry_at)
         {
@@ -1165,8 +1175,13 @@ ngx_media_rtmp_dest_send_connect(ngx_media_rtmp_dest_t *d)
 
     ngx_media_amf_writer_init(&w, buf, sizeof(buf));
 
-    tcurl_len = ngx_snprintf(tcurl, sizeof(tcurl), "rtmp://%V:%ui/%V",
-                             &d->host, d->port, &d->application) - tcurl;
+    if (d->host.data[0] != '[' && memchr(d->host.data, ':', d->host.len)) {
+        tcurl_len = ngx_snprintf(tcurl, sizeof(tcurl), "rtmp://[%V]:%ui/%V",
+                                 &d->host, d->port, &d->application) - tcurl;
+    } else {
+        tcurl_len = ngx_snprintf(tcurl, sizeof(tcurl), "rtmp://%V:%ui/%V",
+                                 &d->host, d->port, &d->application) - tcurl;
+    }
 
     if (ngx_media_amf_put_string(&w, (const u_char *) "connect", 7) != NGX_OK
         || ngx_media_amf_put_number(&w, 1) != NGX_OK
@@ -1701,6 +1716,8 @@ ngx_media_rtmp_dest_release(ngx_media_rtmp_dest_t *d)
     ngx_media_rtmp_dest_unschedule(d);
     ngx_media_rtmp_dest_write_blocked(d, 0);
     d->connection = NULL;
+    ngx_media_dns_release(d->dns);
+    d->dns = NULL;
 
     if (c != NULL) {
         ngx_close_connection(c);
@@ -1815,41 +1832,16 @@ ngx_media_rtmp_dest_connected(ngx_media_rtmp_dest_t *d)
                   &d->id, &d->host, d->port);
 }
 
-/*
- * Non-blocking connect.  NGX_DECLINED is a malformed address, which is a
- * configuration error and never becomes connectable; NGX_ERROR is a transient
- * failure the shared maintenance event will retry.
- */
+/* Nonblocking TCP connect with an already resolved address. */
 static ngx_int_t
-ngx_media_rtmp_dest_connect(ngx_media_rtmp_dest_t *d)
+ngx_media_rtmp_dest_dial(ngx_media_rtmp_dest_t *d,
+    const ngx_media_dns_address_t *address)
 {
-    struct sockaddr_in  sin;
     ngx_connection_t   *c;
     ngx_int_t           fd, rc;
     ngx_err_t           err;
 
-    ngx_memzero(&sin, sizeof(sin));
-
-    sin.sin_family = AF_INET;
-    sin.sin_port = htons((in_port_t) d->port);
-
-    /* a char* cast, as inet_pton takes no length */
-    {
-        char  host[NGX_INET_ADDRSTRLEN];
-
-        if (d->host.len == 0 || d->host.len >= sizeof(host)) {
-            return NGX_DECLINED;
-        }
-
-        ngx_memcpy(host, d->host.data, d->host.len);
-        host[d->host.len] = '\0';
-
-        if (inet_pton(AF_INET, host, &sin.sin_addr) != 1) {
-            return NGX_DECLINED;
-        }
-    }
-
-    fd = ngx_socket(AF_INET, SOCK_STREAM, 0);
+    fd = ngx_socket(address->addr.ss_family, SOCK_STREAM, 0);
 
     if (fd == -1) {
         ngx_log_error(NGX_LOG_WARN, d->log, ngx_socket_errno,
@@ -1892,7 +1884,7 @@ ngx_media_rtmp_dest_connect(ngx_media_rtmp_dest_t *d)
         return NGX_ERROR;
     }
 
-    rc = connect(fd, (struct sockaddr *) &sin, sizeof(sin));
+    rc = connect(fd, (const struct sockaddr *) &address->addr, address->len);
 
     if (rc == -1) {
         err = ngx_socket_errno;
@@ -1918,6 +1910,69 @@ ngx_media_rtmp_dest_connect(ngx_media_rtmp_dest_t *d)
     return (d->state == NGX_MEDIA_RTMP_DEST_HANDSHAKE)
                ? NGX_OK
                : NGX_ERROR;
+}
+
+static ngx_int_t
+ngx_media_rtmp_dest_connect(ngx_media_rtmp_dest_t *d)
+{
+    ngx_media_dns_address_t address;
+    ngx_int_t rc;
+
+    rc = ngx_media_dns_literal(&d->host, d->port, &address);
+    if (rc == NGX_OK) {
+        return ngx_media_rtmp_dest_dial(d, &address);
+    }
+    if (rc != NGX_DECLINED) {
+        return NGX_DECLINED;
+    }
+
+    d->dns = ngx_media_dns_submit(&d->host, d->port, AF_UNSPEC, SOCK_STREAM);
+    if (d->dns == NULL) {
+        return NGX_ERROR;
+    }
+    d->state = NGX_MEDIA_RTMP_DEST_RESOLVING;
+    d->deadline = ngx_current_msec;
+    d->retry_at = ngx_current_msec + NGX_MEDIA_RTMP_DEST_DNS_POLL;
+    return NGX_OK;
+}
+
+static void
+ngx_media_rtmp_dest_resolved(ngx_media_rtmp_dest_t *d)
+{
+    ngx_media_dns_address_t address;
+    ngx_int_t rc;
+    int status;
+
+    rc = ngx_media_dns_result(d->dns, d->dns_choice, &address, &status);
+    if (rc == NGX_AGAIN
+        && ngx_current_msec - d->deadline < NGX_MEDIA_RTMP_DEST_STAGE)
+    {
+        d->retry_at = ngx_current_msec + NGX_MEDIA_RTMP_DEST_DNS_POLL;
+        return;
+    }
+    if (rc != NGX_OK) {
+        ngx_log_error(NGX_LOG_WARN, d->log, 0,
+                      "media: rtmp destination %V DNS lookup failed for %V: %s",
+                      &d->id, &d->host, ares_strerror(rc == NGX_AGAIN
+                                                      ? ARES_ETIMEOUT : status));
+        if (rc == NGX_AGAIN) {
+            d->deadline_misses++;
+        }
+        d->transport_errors++;
+        ngx_media_rtmp_dest_release(d);
+        return;
+    }
+
+    d->dns_choice++;
+    ngx_media_dns_release(d->dns);
+    d->dns = NULL;
+    d->retry_at = 0;
+    if (ngx_media_rtmp_dest_dial(d, &address) != NGX_OK) {
+        d->transport_errors++;
+        if (d->state != NGX_MEDIA_RTMP_DEST_IDLE) {
+            ngx_media_rtmp_dest_release(d);
+        }
+    }
 }
 
 /* --- events -------------------------------------------------------------- */
@@ -2143,7 +2198,7 @@ ngx_media_rtmp_destination_add(ngx_media_stream_t *stream,
         ngx_memzero(d, sizeof(ngx_media_rtmp_dest_t));
 
         ngx_log_error(NGX_LOG_WARN, log, 0,
-                      "media: rtmp destination %V host is not an IPv4 address",
+                      "media: rtmp destination %V has an invalid host",
                       &destination->id);
 
         return NGX_ERROR;

@@ -1336,19 +1336,23 @@ ngx_media_rtmp_start_play(ngx_media_rtmp_session_t *session, ngx_str_t *app,
         return NGX_ERROR;
     }
 
+    stream = ngx_media_registry_stream(registry, app, name);
+
+    if (stream == NULL
+        || !ngx_media_route_is_owner((ngx_cycle_t *) ngx_cycle,
+                                     ngx_media_owner_hash(app, name)))
+    {
+        ngx_media_rtmp_send_status(session, 0, "error",
+                                   "NetStream.Play.StreamNotFound",
+                                   "no such stream");
+        /* Keep the preauth session so the read handler flushes onStatus. */
+        return NGX_OK;
+    }
+
     if (ngx_media_rtmp_keep(session, app) != NGX_OK
         || ngx_media_rtmp_keep(session, name) != NGX_OK)
     {
         return NGX_ERROR;
-    }
-
-    stream = ngx_media_registry_stream(registry, app, name);
-
-    if (stream == NULL) {
-        ngx_media_rtmp_send_status(session, 0, "error",
-                                   "NetStream.Play.StreamNotFound",
-                                   "no such stream");
-        return NGX_DECLINED;
     }
 
     session->prepare = ngx_media_runtime_prepare(stream, session->log);
@@ -1651,8 +1655,9 @@ ngx_media_rtmp_handle_command(ngx_media_rtmp_session_t *session,
     }
 
     if (NGX_MEDIA_RTMP_CMD("_checkbw") || NGX_MEDIA_RTMP_CMD("FCSubscribe")) {
-        ngx_media_rtmp_reply_result(session, transaction, "NetStream.Play.Start",
-                                    "status", "ok", (ngx_uint_t) -1);
+        ngx_media_rtmp_reply_result(session, transaction,
+                                    "NetConnection.Call.Success", "status",
+                                    "ok", (ngx_uint_t) -1);
         return NGX_OK;
     }
 

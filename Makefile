@@ -8,8 +8,8 @@ NGINX_VERSION ?= 1.30.5
     srt-ingest srt-ingest-nginx srt-admission ts-fixture source-switch api-switch api-graph \
     failover hls hls-push hls-push-faults hls-push-profiles hls-push-conformance ffmpeg-interop hls-pull hls-ingest hls-profile \
     file-source transform \
-    stream-delete churn rtmp rtmp-preauth rtmp-hevc rtmps rtmp-workers srt-output srt-output-mux \
-    srt-lane-isolation srt-lane-isolation-fanout srt-crypto srt-gcm srt-shared-port ingest-keys \
+    stream-delete churn rtmp rtmp-preauth rtmp-hevc rtmps rtmp-workers rtmp-play-owner srt-output srt-output-mux \
+    srt-lane-isolation srt-lane-isolation-fanout srt-connect-isolation egress-dns srt-crypto srt-gcm srt-shared-port ingest-keys \
     srt-worker-ports multi-worker soak fault netns srt-qualify bench-hls \
     bench-hls-fanout bench-push-fanout bench-fanout-delay \
     srt-pinned nginx-robotweax install onboarding clean
@@ -162,6 +162,12 @@ rtmps:
 rtmp-workers:
 	tests/integration/rtmp_workers_nginx.sh
 
+rtmp-play-owner:
+	python3 tests/integration/rtmp_play_owner_nginx.py
+
+egress-dns:
+	python3 tests/integration/egress_dns_nginx.py
+
 # SRT output destinations share one library endpoint per lane: the library's
 # thread count follows the lanes, and removing every destination and adding
 # them back reconnects on fresh endpoints.
@@ -175,6 +181,11 @@ srt-lane-isolation:
 
 srt-lane-isolation-fanout:
 	tests/integration/srt_lane_isolation_fanout_nginx.sh
+
+# Destinations that never answer the handshake share a lane (and the one
+# fixed sender) with a healthy one: the connect must not hold the lane.
+srt-connect-isolation:
+	tests/integration/srt_connect_isolation_nginx.sh
 
 srt-output:
 	tests/integration/srt_output_nginx.sh
@@ -242,7 +253,7 @@ TEST_TARGETS ?= unit ingest-keys routing-bounds routed-sources routed-admission 
     hls-profile hls-push-faults hls-push-profiles hls-push-conformance ffmpeg-interop file-source transform stream-delete incarnation \
     graph-conflict churn model-churn \
     rtmp \
-    rtmp-hevc rtmps rtmp-workers srt-output srt-output-mux srt-lane-isolation srt-lane-isolation-fanout srt-crypto \
+    rtmp-hevc rtmps rtmp-workers rtmp-play-owner srt-output srt-output-mux srt-lane-isolation srt-lane-isolation-fanout srt-connect-isolation egress-dns srt-crypto \
     srt-worker-ports \
     srt-shared-port multi-worker soak fault
 

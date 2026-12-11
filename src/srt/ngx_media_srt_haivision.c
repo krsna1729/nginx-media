@@ -77,10 +77,11 @@ static ngx_media_srt_session_t  *ngx_media_srt_callers;
 static pthread_mutex_t  ngx_media_srt_callers_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void ngx_media_srt_haivision_mux_release(ngx_uint_t group);
+static pthread_mutex_t           ngx_media_srt_start_lock = PTHREAD_MUTEX_INITIALIZER;
 static ngx_uint_t                ngx_media_srt_started;
 
 /* the last failure, for the caller's own diagnostics */
-static char  ngx_media_srt_error[256];
+static _Thread_local char ngx_media_srt_error[256];
 
 static void
 ngx_media_srt_note_error(const char *detail)
@@ -180,6 +181,8 @@ static void ngx_media_srt_haivision_session_shutdown(
 static void ngx_media_srt_haivision_session_close(
     ngx_media_srt_session_t *session);
 static void ngx_media_srt_haivision_shutdown(void);
+static ngx_int_t ngx_media_srt_haivision_connect_state(
+    ngx_media_srt_session_t *session);
 
 static ngx_media_srt_poll_t *ngx_media_srt_haivision_poll_create(
     ngx_log_t *log);
@@ -225,7 +228,9 @@ ngx_media_srt_ops_t ngx_media_srt_haivision_ops = {
     ngx_media_srt_haivision_listen_bond,
     ngx_media_srt_haivision_listen_shared,
     ngx_media_srt_haivision_connect_shared,
-    ngx_media_srt_haivision_cryptomode
+    ngx_media_srt_haivision_cryptomode,
+    ngx_media_srt_haivision_connect_state,
+    1
 };
 
 /*
@@ -350,14 +355,17 @@ ngx_media_srt_haivision_socket(void)
 {
     SRTSOCKET  sock;
 
+    (void) pthread_mutex_lock(&ngx_media_srt_start_lock);
     if (!ngx_media_srt_started) {
         if (srt_startup() == SRT_ERROR) {
             ngx_media_srt_note_error(srt_getlasterror_str());
+            (void) pthread_mutex_unlock(&ngx_media_srt_start_lock);
             return SRT_INVALID_SOCK;
         }
 
         ngx_media_srt_started = 1;
     }
+    (void) pthread_mutex_unlock(&ngx_media_srt_start_lock);
 
     sock = srt_create_socket();
 
@@ -974,8 +982,8 @@ ngx_media_srt_haivision_connect(const u_char *host, ngx_uint_t port,
 #define NGX_MEDIA_SRT_MUX_GROUPS  64
 
 static pthread_mutex_t  ngx_media_srt_mux_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint16_t         ngx_media_srt_mux_port[NGX_MEDIA_SRT_MUX_GROUPS];
-static ngx_uint_t       ngx_media_srt_mux_sessions[NGX_MEDIA_SRT_MUX_GROUPS];
+static uint16_t         ngx_media_srt_mux_port[2 * NGX_MEDIA_SRT_MUX_GROUPS];
+static ngx_uint_t       ngx_media_srt_mux_sessions[2 * NGX_MEDIA_SRT_MUX_GROUPS];
 
 /* a connected caller takes a reference on its group's endpoint */
 static void
@@ -1012,12 +1020,20 @@ ngx_media_srt_haivision_mux_release(ngx_uint_t group)
     (void) pthread_mutex_unlock(&ngx_media_srt_mux_lock);
 }
 
+typedef union {
+    struct sockaddr     sockaddr;
+    struct sockaddr_in  v4;
+    struct sockaddr_in6 v6;
+} ngx_media_srt_sockaddr_t;
+
 /* binds a caller into its group; *bound is the local port it got */
 static ngx_int_t
 ngx_media_srt_haivision_bind_group(SRTSOCKET sock, ngx_uint_t slot,
-    uint16_t *bound)
+    int family, uint16_t *bound)
 {
-    struct sockaddr_in  local;
+    ngx_media_srt_sockaddr_t local;
+    in_port_t          *wire_port;
+    socklen_t           addrlen;
     int                 yes = 1, len;
     uint16_t            port;
 
@@ -1034,11 +1050,17 @@ ngx_media_srt_haivision_bind_group(SRTSOCKET sock, ngx_uint_t slot,
     (void) pthread_mutex_unlock(&ngx_media_srt_mux_lock);
 
     ngx_memzero(&local, sizeof(local));
-    local.sin_family = AF_INET;
-    local.sin_addr.s_addr = htonl(INADDR_ANY);
-    local.sin_port = htons(port);
+    local.sockaddr.sa_family = family;
+    if (family == AF_INET) {
+        addrlen = sizeof(local.v4);
+        wire_port = &local.v4.sin_port;
+    } else {
+        addrlen = sizeof(local.v6);
+        wire_port = &local.v6.sin6_port;
+    }
+    *wire_port = htons(port);
 
-    if (srt_bind(sock, (struct sockaddr *) &local, sizeof(local))
+    if (srt_bind(sock, &local.sockaddr, addrlen)
         == SRT_ERROR)
     {
         if (port == 0) {
@@ -1046,8 +1068,8 @@ ngx_media_srt_haivision_bind_group(SRTSOCKET sock, ngx_uint_t slot,
         }
 
         /* the group's endpoint is gone and its port was taken: start over */
-        local.sin_port = 0;
-        if (srt_bind(sock, (struct sockaddr *) &local, sizeof(local))
+        *wire_port = 0;
+        if (srt_bind(sock, &local.sockaddr, addrlen)
             == SRT_ERROR)
         {
             return NGX_ERROR;
@@ -1060,15 +1082,15 @@ ngx_media_srt_haivision_bind_group(SRTSOCKET sock, ngx_uint_t slot,
         return NGX_OK;
     }
 
-    len = sizeof(local);
-    if (srt_getsockname(sock, (struct sockaddr *) &local, &len)
+    len = addrlen;
+    if (srt_getsockname(sock, &local.sockaddr, &len)
         == SRT_ERROR)
     {
         *bound = 0;
         return NGX_OK;
     }
 
-    *bound = ntohs(local.sin_port);
+    *bound = ntohs(*wire_port);
     return NGX_OK;
 }
 
@@ -1080,27 +1102,36 @@ ngx_media_srt_haivision_connect_shared(const u_char *host, ngx_uint_t port,
     ngx_uint_t                slot;
     uint16_t                  bound;
     ngx_media_srt_session_t  *session;
-    struct sockaddr_in        addr;
+    ngx_media_srt_sockaddr_t  addr;
+    int                       addrlen;
     SRTSOCKET                 sock;
-    int                       transtype, timeout, sndsyn;
+    int                       transtype, timeout, sndsyn, rcvsyn;
 
     if (host == NULL || host[0] == '\0' || port == 0 || port > 65535) {
         ngx_media_srt_note_error("invalid destination");
         return NULL;
     }
 
-    if (!ngx_media_srt_started) {
-        if (srt_startup() == SRT_ERROR) {
-            ngx_media_srt_note_error(srt_getlasterror_str());
-            return NULL;
-        }
-
-        ngx_media_srt_started = 1;
+    ngx_memzero(&addr, sizeof(addr));
+    if (inet_pton(AF_INET, (const char *) host,
+                  &addr.v4.sin_addr) == 1)
+    {
+        addr.sockaddr.sa_family = AF_INET;
+        addr.v4.sin_port = htons(port);
+        addrlen = sizeof(addr.v4);
+    } else if (inet_pton(AF_INET6, (const char *) host,
+                         &addr.v6.sin6_addr) == 1)
+    {
+        addr.sockaddr.sa_family = AF_INET6;
+        addr.v6.sin6_port = htons(port);
+        addrlen = sizeof(addr.v6);
+    } else {
+        ngx_media_srt_note_error("bad address");
+        return NULL;
     }
 
-    sock = srt_create_socket();
+    sock = ngx_media_srt_haivision_socket();
     if (sock == SRT_INVALID_SOCK) {
-        ngx_media_srt_note_error(srt_getlasterror_str());
         return NULL;
     }
 
@@ -1108,6 +1139,15 @@ ngx_media_srt_haivision_connect_shared(const u_char *host, ngx_uint_t port,
     timeout = (timeout_ms > (ngx_msec_t) INT_MAX) ? INT_MAX
                                                   : (int) timeout_ms;
     sndsyn = 0;
+
+    /*
+     * Asynchronous connect: srt_connect only starts the handshake and the
+     * library completes it on its receive thread, where connect_state()
+     * reads the result.  A blocking connect here waited out SRTO_CONNTIMEO
+     * on a dead destination inside the egress lane that every other
+     * destination of the lane is sent from.
+     */
+    rcvsyn = 0;
 
     if (srt_setsockopt(sock, 0, SRTO_TRANSTYPE, &transtype,
                        sizeof(transtype)) == SRT_ERROR
@@ -1117,6 +1157,8 @@ ngx_media_srt_haivision_connect_shared(const u_char *host, ngx_uint_t port,
                           sizeof(timeout)) == SRT_ERROR
         || srt_setsockopt(sock, 0, SRTO_SNDSYN, &sndsyn,
                           sizeof(sndsyn)) == SRT_ERROR
+        || srt_setsockopt(sock, 0, SRTO_RCVSYN, &rcvsyn,
+                          sizeof(rcvsyn)) == SRT_ERROR
         || ngx_media_srt_haivision_apply_crypto(sock, params) != NGX_OK)
     {
         ngx_media_srt_note_error(srt_getlasterror_str());
@@ -1150,21 +1192,15 @@ ngx_media_srt_haivision_connect_shared(const u_char *host, ngx_uint_t port,
         }
     }
 
-    ngx_memzero(&addr, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((uint16_t) port);
-
-    if (inet_pton(AF_INET, (const char *) host, &addr.sin_addr) != 1) {
-        ngx_media_srt_note_error("bad address");
-        (void) srt_close(sock);
-        return NULL;
-    }
-
     /* a group that cannot be joined is a private endpoint, not a failure */
     slot = group % NGX_MEDIA_SRT_MUX_GROUPS;
+    if (addr.sockaddr.sa_family == AF_INET6) {
+        slot += NGX_MEDIA_SRT_MUX_GROUPS;
+    }
     bound = 0;
     if (group != 0
-        && ngx_media_srt_haivision_bind_group(sock, slot, &bound) != NGX_OK)
+        && ngx_media_srt_haivision_bind_group(sock, slot,
+                addr.sockaddr.sa_family, &bound) != NGX_OK)
     {
         (void) srt_close(sock);
         return ngx_media_srt_haivision_connect_shared(host, port, streamid,
@@ -1173,22 +1209,15 @@ ngx_media_srt_haivision_connect_shared(const u_char *host, ngx_uint_t port,
                                                       log);
     }
 
-    if (srt_connect(sock, (struct sockaddr *) &addr, sizeof(addr))
-        == SRT_ERROR)
-    {
-        ngx_media_srt_note_error(srt_getlasterror_str());
-        (void) srt_close(sock);
+    /* Allocate the wrapper before any asynchronous operation can start. */
+    session = ngx_media_srt_session_wrap(NULL, sock, log);
+    if (session == NULL) {
         return NULL;
     }
 
-    /*
-     * A caller session belongs to no listener.  On failure the wrap has
-     * already released the socket: closing it again here could close a new
-     * socket that libsrt handed the same id.
-     */
-    session = ngx_media_srt_session_wrap(NULL, sock, log);
-
-    if (session == NULL) {
+    if (srt_connect(sock, &addr.sockaddr, addrlen) == SRT_ERROR) {
+        ngx_media_srt_note_error(srt_getlasterror_str());
+        ngx_media_srt_haivision_session_close(session);
         return NULL;
     }
 
@@ -1197,6 +1226,32 @@ ngx_media_srt_haivision_connect_shared(const u_char *host, ngx_uint_t port,
     }
 
     return session;
+}
+
+/*
+ * The caller socket is asynchronous, so the handshake runs on the library's
+ * receive thread and its socket state is the result, read without waiting.
+ * A failed attempt leaves the library's reason (rejected by the peer, timed
+ * out, unreachable) as the last error for the caller's diagnostics.
+ */
+static ngx_int_t
+ngx_media_srt_haivision_connect_state(ngx_media_srt_session_t *session)
+{
+    switch (srt_getsockstate(session->sock)) {
+
+    case SRTS_CONNECTED:
+        return NGX_OK;
+
+    case SRTS_INIT:
+    case SRTS_OPENED:
+    case SRTS_CONNECTING:
+        return NGX_AGAIN;
+
+    default:
+        ngx_media_srt_note_error(
+            srt_rejectreason_str(srt_getrejectreason(session->sock)));
+        return NGX_ERROR;
+    }
 }
 
 static ngx_int_t

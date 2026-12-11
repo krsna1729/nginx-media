@@ -20,6 +20,8 @@
 #include "ngx_media_policy.h"
 #include "ngx_media_egress_manager.h"
 #include "ngx_media_key.h"
+#include "ngx_media_dns.h"
+#include <ngx_process_cycle.h>
 
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
@@ -27,6 +29,8 @@
 static void *ngx_media_core_create_conf(ngx_cycle_t *cycle);
 static char *ngx_media_core_init_conf(ngx_cycle_t *cycle, void *conf);
 static ngx_int_t ngx_media_core_init_module(ngx_cycle_t *cycle);
+static ngx_int_t ngx_media_core_init_process(ngx_cycle_t *cycle);
+static void ngx_media_core_exit_process(ngx_cycle_t *cycle);
 
 /*
  * The deployment secret every ingest key is derived under.  It lives in the
@@ -411,13 +415,30 @@ ngx_module_t ngx_media_core_module = {
     NGX_CORE_MODULE,             /* module type */
     NULL,                        /* init master */
     ngx_media_core_init_module,  /* init module: master, before forking */
-    NULL,                        /* init process */
+    ngx_media_core_init_process, /* init process */
     NULL,                        /* init thread */
     NULL,                        /* exit thread */
-    NULL,                        /* exit process */
+    ngx_media_core_exit_process, /* exit process */
     NULL,                        /* exit master */
     NGX_MODULE_V1_PADDING
 };
+
+static ngx_int_t
+ngx_media_core_init_process(ngx_cycle_t *cycle)
+{
+    if (ngx_process != NGX_PROCESS_HELPER && ngx_media_dns_start() != NGX_OK) {
+        ngx_log_error(NGX_LOG_WARN, cycle->log, 0,
+                      "media: could not start egress DNS resolver");
+    }
+    return NGX_OK;
+}
+
+static void
+ngx_media_core_exit_process(ngx_cycle_t *cycle)
+{
+    (void) cycle;
+    ngx_media_dns_stop();
+}
 
 static void *
 ngx_media_core_create_conf(ngx_cycle_t *cycle)

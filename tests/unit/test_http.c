@@ -3,6 +3,7 @@
 
 #include "ngx_media_test.h"
 #include "ngx_media_http.h"
+#include "ngx_media_dns.h"
 #include "ngx_media_hls_pull.h"
 #include "ngx_media_hls_push.h"
 #include "ngx_media_stream.h"
@@ -38,6 +39,7 @@ ngx_media_runtime_iso_source(ngx_media_stream_t *stream,
  * machine resolver configuration or mocking resolver completion. Set only
  * before starting clients and reset only after every client has joined. */
 static unsigned short dns_port;
+static int dns_timeout_ms;
 int __real_ares_init_options(ares_channel *channel,
     const struct ares_options *options, int mask);
 
@@ -57,6 +59,10 @@ __wrap_ares_init_options(ares_channel *channel,
         local.flags = ARES_FLAG_NOSEARCH | ARES_FLAG_NOALIASES;
         mask |= ARES_OPT_SERVERS | ARES_OPT_UDP_PORT | ARES_OPT_TCP_PORT
                 | ARES_OPT_LOOKUPS | ARES_OPT_FLAGS;
+        if (dns_timeout_ms != 0) {
+            local.timeout = dns_timeout_ms;
+            mask |= ARES_OPT_TIMEOUTMS;
+        }
     }
     return __real_ares_init_options(channel, &local, mask);
 }
@@ -668,20 +674,64 @@ dns_operations(void)
 
 typedef struct {
     int fd;
+    int skip_drops;
+    int alternate;   /* reverse the A record order on every other reply */
+    unsigned replies;
     atomic_int stop;
     pthread_t thread;
 } dns_answers_t;
+
+static void
+dns_reply(int fd, const unsigned char *packet, ssize_t received,
+    const struct sockaddr_storage *peer, socklen_t peer_len, int skip_drops,
+    int reverse)
+{
+    unsigned char reply[512];
+    size_t end = 12, size, count;
+
+    if (received < 17 || packet[4] != 0 || packet[5] != 1) {
+        return;
+    }
+    while (end < (size_t) received && packet[end] != 0) {
+        if (packet[end] > 63 || packet[end] > (size_t) received - end - 1) {
+            return;
+        }
+        end += (size_t) packet[end] + 1;
+    }
+    if (end + 5 > (size_t) received || packet[end] != 0) {
+        return;
+    }
+    if (skip_drops && packet[12] == 4 && memcmp(packet + 13, "drop", 4) == 0) {
+        return;
+    }
+    count = packet[end + 1] == 0 && packet[end + 2] == 1 ? 2 : 0;
+    size = end + 5;
+    memcpy(reply, packet, size);
+    reply[2] = 0x81;
+    reply[3] = 0x80;
+    reply[6] = 0;
+    reply[7] = (unsigned char) count;
+    memset(reply + 8, 0, 4);
+    for (size_t i = 0; i < count; i++) {
+        static const unsigned char answer[] = {
+            0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 127, 0, 0, 2
+        };
+        memcpy(reply + size, answer, sizeof(answer));
+        reply[size + sizeof(answer) - 1] = (unsigned char) ((i == 0) != reverse ? 2 : 1);
+        size += sizeof(answer);
+    }
+    (void) sendto(fd, reply, size, 0, (const struct sockaddr *) peer, peer_len);
+}
 
 static void *
 dns_answers(void *data)
 {
     dns_answers_t *server = data;
-    unsigned char packet[512], reply[512];
+    unsigned char packet[512];
     struct sockaddr_storage peer;
     struct pollfd pfd = { .fd = server->fd, .events = POLLIN };
     socklen_t peer_len;
     ssize_t received;
-    size_t end, size, count;
 
     while (!atomic_load(&server->stop)) {
         if (poll(&pfd, 1, 20) <= 0) {
@@ -690,38 +740,135 @@ dns_answers(void *data)
         peer_len = sizeof(peer);
         received = recvfrom(server->fd, packet, sizeof(packet), 0,
                             (struct sockaddr *) &peer, &peer_len);
-        if (received < 17 || packet[4] != 0 || packet[5] != 1) {
-            continue;
-        }
-        end = 12;
-        while (end < (size_t) received && packet[end] != 0) {
-            if (packet[end] > 63 || packet[end] > (size_t) received - end - 1) {
-                break;
-            }
-            end += (size_t) packet[end] + 1;
-        }
-        if (end + 5 > (size_t) received || packet[end] != 0) {
-            continue;
-        }
-        count = packet[end + 1] == 0 && packet[end + 2] == 1 ? 2 : 0;
-        size = end + 5;
-        memcpy(reply, packet, size);
-        reply[2] = 0x81;
-        reply[3] = 0x80;
-        reply[6] = 0;
-        reply[7] = (unsigned char) count;
-        memset(reply + 8, 0, 4);
-        for (size_t i = 0; i < count; i++) {
-            static const unsigned char answer[] = {
-                0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 127, 0, 0, 2
-            };
-            memcpy(reply + size, answer, sizeof(answer));
-            reply[size + sizeof(answer) - 1] = (unsigned char) (i == 0 ? 2 : 1);
-            size += sizeof(answer);
-        }
-        (void) sendto(server->fd, reply, size, 0, (struct sockaddr *) &peer, peer_len);
+        dns_reply(server->fd, packet, received, &peer, peer_len, server->skip_drops,
+                  server->alternate && (server->replies++ & 1));
     }
     return NULL;
+}
+
+static ngx_int_t
+await_egress_dns(ngx_media_dns_query_t *query)
+{
+    uint64_t until = now_ms() + 2000;
+    ngx_media_dns_address_t addr;
+    int status;
+    ngx_int_t rc;
+
+    if (query == NULL) {
+        return NGX_ERROR;
+    }
+    do {
+        rc = ngx_media_dns_result(query, 0, &addr, &status);
+        if (rc != NGX_AGAIN) {
+            break;
+        }
+        (void) nanosleep(&(struct timespec) { .tv_nsec = 1000000 }, NULL);
+    } while (now_ms() < until);
+    return rc;
+}
+
+/* Retry n picks address n of a fresh answer. If that index followed the
+ * resolver's record order, an answer that alternates between [dead, live]
+ * and [live, dead] would pick the dead address on every attempt. */
+static void
+egress_dns_reordered_answers(void)
+{
+    dns_answers_t dns = { .fd = dns_blackhole(), .alternate = 1 };
+    ngx_media_dns_query_t *q;
+    ngx_media_dns_address_t addr;
+    in_addr_t seen[4];
+    ngx_uint_t attempt;
+    int status;
+
+    TEST_CASE("egress DNS retries reach every address when the answer order alternates");
+    TEST_ASSERT_EQ_INT(ngx_media_dns_start(), NGX_OK);
+    atomic_init(&dns.stop, 0);
+    TEST_ASSERT_EQ_INT(pthread_create(&dns.thread, NULL, dns_answers, &dns), 0);
+    for (attempt = 0; attempt < 4; attempt++) {
+        q = ngx_media_dns_submit(S("pair.example.test"), 1935, AF_INET,
+                                 SOCK_STREAM);
+        TEST_ASSERT_EQ_INT(await_egress_dns(q), NGX_OK);
+        TEST_ASSERT_EQ_INT(ngx_media_dns_result(q, attempt, &addr, &status),
+                           NGX_OK);
+        seen[attempt] = ((struct sockaddr_in *) &addr.addr)->sin_addr.s_addr;
+        ngx_media_dns_release(q);
+    }
+    TEST_ASSERT(seen[0] != seen[1]);
+    TEST_ASSERT(seen[0] == seen[2] && seen[1] == seen[3]);
+    ngx_media_dns_stop();
+    atomic_store(&dns.stop, 1);
+    (void) pthread_join(dns.thread, NULL);
+    dns_port = 0;
+    (void) close(dns.fd);
+}
+
+static void
+egress_dns_cancellation(void)
+{
+    enum { BUDGET = 4096, ACTIVE = 64 };
+    ngx_media_dns_query_t *discard[BUDGET - 1], *kept, *extra;
+    dns_answers_t dns = { .fd = dns_blackhole(), .skip_drops = 1 };
+    ngx_media_dns_address_t addr;
+    struct pollfd pfd = { .fd = dns.fd, .events = POLLIN };
+    struct sockaddr_storage peer;
+    socklen_t peer_len = sizeof(peer);
+    unsigned char saved[512];
+    ssize_t received;
+    unsigned i;
+    int status;
+
+    TEST_CASE("egress DNS cancellation frees active and queued budget without cancelling a live lookup");
+    dns_timeout_ms = 30000;
+    TEST_ASSERT_EQ_INT(ngx_media_dns_start(), NGX_OK);
+
+    /* Keep one lookup alive but hold its wire answer until after all the
+     * cancellations. The other slots are initially occupied by blackholes. */
+    kept = ngx_media_dns_submit(S("keep.example.test"), 1935, AF_INET, SOCK_STREAM);
+    TEST_ASSERT_NOT_NULL(kept);
+    TEST_ASSERT(poll(&pfd, 1, 2000) > 0);
+    received = recvfrom(dns.fd, saved, sizeof(saved), MSG_DONTWAIT,
+                        (struct sockaddr *) &peer, &peer_len);
+    TEST_ASSERT(received > 0);
+    for (i = 0; i < ACTIVE - 1; i++) {
+        u_char name[32];
+        ngx_str_t host = { .data = name };
+
+        host.len = (size_t) snprintf((char *) name, sizeof(name), "drop.%u.test", i);
+        discard[i] = ngx_media_dns_submit(&host, 9100, AF_INET, SOCK_DGRAM);
+        TEST_ASSERT_NOT_NULL(discard[i]);
+        wait_dns(dns.fd);
+    }
+    for (; i < BUDGET - 1; i++) {
+        discard[i] = ngx_media_dns_submit(S("drop.example.test"), 9100,
+                                          AF_INET, SOCK_DGRAM);
+        TEST_ASSERT_NOT_NULL(discard[i]);
+    }
+    extra = ngx_media_dns_submit(S("healthy.example.test"), 1935,
+                                 AF_INET, SOCK_STREAM);
+    TEST_ASSERT(extra == NULL);
+    ngx_media_dns_release(extra);
+
+    atomic_init(&dns.stop, 0);
+    TEST_ASSERT_EQ_INT(pthread_create(&dns.thread, NULL, dns_answers, &dns), 0);
+    for (i = 0; i < BUDGET - 1; i++) {
+        ngx_media_dns_release(discard[i]);
+    }
+    extra = ngx_media_dns_submit(S("healthy.example.test"), 1935,
+                                 AF_INET, SOCK_STREAM);
+    TEST_ASSERT_NOT_NULL(extra);
+
+    TEST_ASSERT_EQ_INT(await_egress_dns(extra), NGX_OK);
+    TEST_ASSERT_EQ_INT(ngx_media_dns_result(kept, 0, &addr, &status), NGX_AGAIN);
+    dns_reply(dns.fd, saved, received, &peer, peer_len, 0, 0);
+    TEST_ASSERT_EQ_INT(await_egress_dns(kept), NGX_OK);
+    ngx_media_dns_release(kept);
+    ngx_media_dns_release(extra);
+    ngx_media_dns_stop();
+    atomic_store(&dns.stop, 1);
+    (void) pthread_join(dns.thread, NULL);
+    dns_timeout_ms = 0;
+    dns_port = 0;
+    (void) close(dns.fd);
 }
 
 static void
@@ -1087,6 +1234,8 @@ main(void)
     SSL_CTX_free(tls);
     (void) unlink(certpath);
     dns_operations();
+    egress_dns_reordered_answers();
+    egress_dns_cancellation();
     connect_address_fallback();
     hls_lifecycle();
     hls_push_request_budget();

@@ -105,8 +105,7 @@ case "$MEDIA_SRT_BACKEND" in
         ;;
 esac
 
-# HTTP pull/push DNS is event-driven so cancellation never leaves resolver
-# threads behind. Require the addrinfo API (c-ares 1.16+) at configure time.
+# HTTP and egress share the c-ares addrinfo API (c-ares 1.16+).
 if ! pkg-config --atleast-version=1.16 libcares; then
     echo "nginx-media: c-ares >= 1.16 development files are required" >&2
     exit 1
@@ -151,6 +150,7 @@ ngx_module_srcs="$ngx_addon_dir/src/core/ngx_media_key.c \
                  $ngx_addon_dir/src/core/ngx_media_hls_push.c \
                  $ngx_addon_dir/src/core/ngx_media_hls_playlist.c \
                  $ngx_addon_dir/src/core/ngx_media_http.c \
+                 $ngx_addon_dir/src/core/ngx_media_dns.c \
                  $ngx_addon_dir/src/core/ngx_media_hls_pull.c \
                  $ngx_addon_dir/src/core/ngx_media_hls_ingest.c \
                  $ngx_addon_dir/src/core/ngx_media_hls_profile.c \

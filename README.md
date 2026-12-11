@@ -143,3 +143,7 @@ make api-graph && make churn && make netns
 destination type, and the mistakes this repository has already made — an
 `ngx_str_t` is a pointer and a length whose data is not NUL-terminated, and
 that one has bitten three separate times.
+
+## License
+
+[BSD 2-Clause](LICENSE).

@@ -83,6 +83,9 @@ jobs:
           make srt-output
           make srt-output-mux
           make srt-lane-isolation
+          make srt-connect-isolation
+          make egress-dns
+          make rtmp-play-owner
           make srt-crypto
           make multi-worker
           make soak
