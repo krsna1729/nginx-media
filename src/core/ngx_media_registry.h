@@ -4,6 +4,7 @@
 #include "ngx_media.h"
 #include "ngx_media_stream.h"
 #include "ngx_media_tombstone.h"
+#include "ngx_media_round_robin.h"
 
 /*
  * Runtime stream registry.
@@ -44,6 +45,9 @@ typedef struct {
     ngx_log_t    *log;
     ngx_uint_t    count;
     ngx_uint_t    draining_count;
+
+    /* where the runtime's next budgeted visit of entries starts */
+    ngx_media_rr_t  visit;
 
     /* streams that were deleted: see ngx_media_tombstone.h */
     ngx_media_tombstone_ring_t  tombstones;

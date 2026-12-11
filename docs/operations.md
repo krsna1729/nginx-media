@@ -111,6 +111,12 @@ grows at the difference.  A `delay_ms` that stays above the interval, or
 first thing to look at; by the time fanout delay has moved, the worker has
 already been late for a while.
 
+A visit is bounded by a media-unit, byte and service-time budget, and a visit
+that runs out reposts itself.  The walk over the worker's streams is
+round-robin: the next visit starts at the first stream the last one did not
+serve, so under load every program is served in turn rather than the first few
+on every visit and the rest never.
+
 ### The feed backlog is the slack being spent
 
 `nginx_media_stream_feed_units` and `nginx_media_stream_feed_bytes` are the

@@ -105,6 +105,7 @@ ngx_media_registry_destroy(ngx_media_registry_t *registry)
         ngx_media_registry_release_queue(&registry->entries,
                                           &registry->draining);
     registry->count = 0;
+    registry->visit.next = NULL;
 }
 
 static void
@@ -331,6 +332,8 @@ ngx_media_registry_stream_remove(ngx_media_registry_t *registry,
 
         ngx_media_stream_retire(&entry->stream);
 
+        ngx_media_rr_unlink(&registry->visit, &registry->entries,
+                            &entry->link);
         ngx_queue_remove(&entry->link);
         registry->count--;
 
