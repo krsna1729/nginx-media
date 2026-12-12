@@ -81,9 +81,11 @@ void ngx_media_record_conf_default(ngx_media_record_conf_t *conf);
 #define NGX_MEDIA_RECORD_SCAN_MAX  65536
 
 /*
- * Whether two configured recording files name the same file: the directory
- * and file name ngx_media_record split them into compare equal, so "x.ts"
- * and "./x.ts", or "/rec//x.ts" and "/rec/x.ts", are one file.
+ * Whether two configured recording files name the same file, compared as
+ * text after folding "." components and repeated or trailing '/': "x.ts" and
+ * "./x.ts", "rec/x.ts" and "./rec/x.ts", "/rec/./x.ts" and "/rec//x.ts" are
+ * one file.  ".." components, symbolic links, and a relative path against an
+ * absolute one are not resolved.
  */
 ngx_uint_t ngx_media_record_same_file(const ngx_str_t *a, const ngx_str_t *b);
 

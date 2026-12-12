@@ -144,8 +144,10 @@ A source id names a source within its stream only, so the file is scoped per
 program as `media_record` scopes it: `media_record_iso encoder-a /rec/iso.ts`
 records `live/news`'s `encoder-a` to `/rec/live/news/iso.ts` and `live/sport`'s
 to `/rec/live/sport/iso.ts`.  Give it a file name other than `media_record`'s
-when both share a directory; the same file for both is refused, however
-the path spells it (`x.ts`, `./x.ts`).  This is the per-source tap; it is independent of which source is
+when both share a directory.  The same path for both is refused, compared as
+text after folding `.` components and repeated or trailing `/` (`rec/x.ts`,
+`./rec/x.ts` and `rec//./x.ts` are one path); `..` components, symbolic links,
+and a relative path against an absolute one are not resolved.  This is the per-source tap; it is independent of which source is
 currently on air.
 
 ## Selection and failover

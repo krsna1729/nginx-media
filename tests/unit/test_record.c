@@ -433,6 +433,34 @@ main(void)
         TEST_ASSERT(!ngx_media_record_same_file(&rec_x, &none));
     }
 
+    TEST_CASE("the same file is the same with '.' components anywhere");
+    {
+        ngx_str_t  rel = ngx_string("rec/x.ts");
+        ngx_str_t  dot_rel = ngx_string("./rec/x.ts");
+        ngx_str_t  dots_rel = ngx_string(".//rec/x.ts");
+        ngx_str_t  dot_dot_rel = ngx_string("././rec/./x.ts");
+        ngx_str_t  abs = ngx_string("/rec/x.ts");
+        ngx_str_t  abs_dot = ngx_string("/rec/./x.ts");
+        ngx_str_t  abs_mixed = ngx_string("/./rec//./x.ts");
+        ngx_str_t  abs_deep = ngx_string("/rec/a/x.ts");
+        ngx_str_t  abs_deep_dot = ngx_string("/rec/./a/./x.ts");
+        ngx_str_t  dotdir = ngx_string("/rec/.a/x.ts");
+        ngx_str_t  parent = ngx_string("/rec/a/../x.ts");
+
+        TEST_ASSERT(ngx_media_record_same_file(&rel, &dot_rel));
+        TEST_ASSERT(ngx_media_record_same_file(&rel, &dots_rel));
+        TEST_ASSERT(ngx_media_record_same_file(&dot_rel, &dot_dot_rel));
+        TEST_ASSERT(ngx_media_record_same_file(&abs, &abs_dot));
+        TEST_ASSERT(ngx_media_record_same_file(&abs, &abs_mixed));
+        TEST_ASSERT(ngx_media_record_same_file(&abs_deep, &abs_deep_dot));
+
+        /* what text alone cannot tell is not claimed either way */
+        TEST_ASSERT(!ngx_media_record_same_file(&rel, &abs));
+        TEST_ASSERT(!ngx_media_record_same_file(&abs, &dotdir));
+        TEST_ASSERT(!ngx_media_record_same_file(&abs, &parent));
+        TEST_ASSERT(!ngx_media_record_same_file(&abs, &abs_deep));
+    }
+
     TEST_CASE("validation and NULL tolerance");
     ngx_media_record_stats(NULL, &stats);
     TEST_ASSERT_EQ_U64(stats.bytes_written, 0);

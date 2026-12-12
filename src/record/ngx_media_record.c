@@ -62,29 +62,78 @@ ngx_media_record_split(const ngx_str_t *file, ngx_str_t *root,
     return base->len > 0 ? NGX_OK : NGX_ERROR;
 }
 
+/*
+ * The next component of a directory, skipping the empty ones a run of '/'
+ * leaves and "." ones: "./rec", ".//rec", "rec/." and "rec//" all read as
+ * "rec".  0 at the end.
+ */
+static ngx_uint_t
+ngx_media_record_dir_next(const ngx_str_t *dir, size_t *at, ngx_str_t *part)
+{
+    size_t  i = *at, start;
+
+    for ( ;; ) {
+        while (i < dir->len && dir->data[i] == '/') {
+            i++;
+        }
+
+        if (i == dir->len) {
+            *at = i;
+            return 0;
+        }
+
+        start = i;
+
+        while (i < dir->len && dir->data[i] != '/') {
+            i++;
+        }
+
+        if (i - start == 1 && dir->data[start] == '.') {
+            continue;
+        }
+
+        part->data = dir->data + start;
+        part->len = i - start;
+        *at = i;
+
+        return 1;
+    }
+}
+
+/*
+ * Textual comparison only: ".." components, symbolic links, and a relative
+ * path against an absolute one naming the same file are not resolved.
+ */
 ngx_uint_t
 ngx_media_record_same_file(const ngx_str_t *a, const ngx_str_t *b)
 {
-    ngx_str_t  root_a, base_a, root_b, base_b;
+    ngx_str_t   root_a, base_a, root_b, base_b, part_a, part_b;
+    size_t      at_a = 0, at_b = 0;
+    ngx_uint_t  more_a, more_b;
 
     if (ngx_media_record_split(a, &root_a, &base_a) != NGX_OK
-        || ngx_media_record_split(b, &root_b, &base_b) != NGX_OK)
+        || ngx_media_record_split(b, &root_b, &base_b) != NGX_OK
+        || base_a.len != base_b.len
+        || ngx_memcmp(base_a.data, base_b.data, base_a.len) != 0
+        || (root_a.data[0] == '/') != (root_b.data[0] == '/'))
     {
         return 0;
     }
 
-    /* "/rec//x.ts" is "/rec/x.ts": the separator run belongs to neither */
-    while (root_a.len > 1 && root_a.data[root_a.len - 1] == '/') {
-        root_a.len--;
-    }
+    for ( ;; ) {
+        more_a = ngx_media_record_dir_next(&root_a, &at_a, &part_a);
+        more_b = ngx_media_record_dir_next(&root_b, &at_b, &part_b);
 
-    while (root_b.len > 1 && root_b.data[root_b.len - 1] == '/') {
-        root_b.len--;
-    }
+        if (!more_a || !more_b) {
+            return !more_a && !more_b;
+        }
 
-    return root_a.len == root_b.len && base_a.len == base_b.len
-           && ngx_memcmp(root_a.data, root_b.data, root_a.len) == 0
-           && ngx_memcmp(base_a.data, base_b.data, base_a.len) == 0;
+        if (part_a.len != part_b.len
+            || ngx_memcmp(part_a.data, part_b.data, part_a.len) != 0)
+        {
+            return 0;
+        }
+    }
 }
 
 static ngx_str_t *
