@@ -74,6 +74,21 @@ typedef struct {
 
 void ngx_media_record_conf_default(ngx_media_record_conf_t *conf);
 
+/* the highest part number a writer opens; part names stay within 20 digits */
+#define NGX_MEDIA_RECORD_MAX_PART  UINT64_C(999999999999)
+
+/* directory entries a writer reads to find the highest existing part */
+#define NGX_MEDIA_RECORD_SCAN_MAX  65536
+
+/*
+ * Whether two configured recording files name the same file, compared as
+ * text after folding "." components and repeated or trailing '/': "x.ts" and
+ * "./x.ts", "rec/x.ts" and "./rec/x.ts", "/rec/./x.ts" and "/rec//x.ts" are
+ * one file.  ".." components, symbolic links, and a relative path against an
+ * absolute one are not resolved.
+ */
+ngx_uint_t ngx_media_record_same_file(const ngx_str_t *a, const ngx_str_t *b);
+
 /*
  * Where one program's PROGRAM tap is written: the configured file with the
  * program's identity inserted as directories before its name,

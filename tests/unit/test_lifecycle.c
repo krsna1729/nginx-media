@@ -11,6 +11,7 @@
 
 #include "ngx_media_record.h"
 
+#include <dirent.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -25,6 +26,34 @@
                    ##__VA_ARGS__);                                            \
         }                                                                     \
     } while (0)
+
+/*
+ * The writer never reopens an existing part, so parts left by an earlier run
+ * would move this run's parts to other numbers: start from an empty directory
+ * and leave none behind.
+ */
+static void
+empty_dir(const char *path)
+{
+    DIR            *d = opendir(path);
+    struct dirent  *e;
+    char            file[512];
+
+    if (d == NULL) {
+        return;
+    }
+
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') {
+            continue;
+        }
+
+        snprintf(file, sizeof(file), "%s/%s", path, e->d_name);
+        (void) unlink(file);
+    }
+
+    (void) closedir(d);
+}
 
 static ngx_media_buf_t *
 payload(size_t len)
@@ -157,10 +186,13 @@ main(void)
     printf("== lifecycle resilience\n");
 
     (void) mkdir(".build/lifecycle", 0755);
+    empty_dir(".build/lifecycle");
 
     test_repeated_cycles();
     test_stop_is_idempotent();
     test_append_after_stop();
+
+    empty_dir(".build/lifecycle");
 
     TEST_LEAKS();
     TEST_MAIN_END();
