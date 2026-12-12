@@ -773,8 +773,8 @@ test_record_suffix(void)
         return;
     }
 
-    memcpy(raw, ".build/sec-record/r.ts", 23);
-    memset(raw + 23, 'Q', 64 - 23 - 1);
+    memcpy(raw, ".build/sec-record/r.ts", 22);
+    memset(raw + 22, 'Q', 64 - 22 - 1);
     raw[63] = '\0';
 
     snprintf(expect, sizeof(expect), ".build/sec-record/r-0002.ts");
@@ -782,7 +782,7 @@ test_record_suffix(void)
 
     ngx_media_record_conf_default(&conf);
     conf.path.data = raw;
-    conf.path.len = 23;
+    conf.path.len = 22;
     conf.tap = NGX_MEDIA_RECORD_PROGRAM;
     conf.max_part_bytes = 512;
     conf.max_pending_bytes = 64 * 1024;
