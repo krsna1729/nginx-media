@@ -20,6 +20,7 @@
 #include "ngx_media_srt_transport.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <netdb.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -715,6 +716,34 @@ test_nal_no_recursion(void)
 
 }
 
+/*
+ * The writer never reopens an existing part, so parts left by an earlier run
+ * would move this run's parts to other numbers: start from an empty directory
+ * and leave none behind.
+ */
+static void
+empty_dir(const char *path)
+{
+    DIR            *d = opendir(path);
+    struct dirent  *e;
+    char            file[512];
+
+    if (d == NULL) {
+        return;
+    }
+
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') {
+            continue;
+        }
+
+        snprintf(file, sizeof(file), "%s/%s", path, e->d_name);
+        (void) unlink(file);
+    }
+
+    (void) closedir(d);
+}
+
 static void
 test_record_suffix(void)
 {
@@ -730,6 +759,7 @@ test_record_suffix(void)
 
     (void) mkdir(".build", 0755);
     (void) mkdir(".build/sec-record", 0755);
+    empty_dir(".build/sec-record");
 
     /*
      * A path slice with no NUL at path.len: pre-fix %s keeps reading into
@@ -777,7 +807,7 @@ test_record_suffix(void)
     free(raw);
 
     CHECK(stat(expect, &st) == 0, "part 2 has the exact bounded name");
-    (void) unlink(expect);
+    empty_dir(".build/sec-record");
 
 }
 
