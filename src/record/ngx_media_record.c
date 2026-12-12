@@ -1,6 +1,7 @@
 #include "ngx_media_record.h"
 #include "ngx_media_compat.h"
 #include "ngx_media_hls_segmenter.h"
+#include "ngx_media_graph.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -23,39 +24,77 @@ ngx_media_record_conf_default(ngx_media_record_conf_t *conf)
     conf->max_jobs = 1024;
 }
 
-ngx_str_t *
-ngx_media_record_program_path(ngx_pool_t *pool, const ngx_str_t *file,
-    const ngx_str_t *application, const ngx_str_t *name)
+/*
+ * Splits a configured recording file into the directory it is in and its
+ * name; a file named without a directory is relative to ".".
+ */
+static ngx_int_t
+ngx_media_record_split(const ngx_str_t *file, ngx_str_t *root,
+    ngx_str_t *base)
 {
-    ngx_str_t   root, *dir, *path;
-    u_char     *slash, *base;
-    size_t      base_len;
+    u_char  *slash;
 
-    if (pool == NULL || file == NULL || file->len == 0) {
-        return NULL;
+    if (file == NULL || file->len == 0) {
+        return NGX_ERROR;
     }
 
     slash = ngx_media_strrlchr(file->data, file->data + file->len, '/');
 
     if (slash == NULL) {
-        root.data = (u_char *) ".";
-        root.len = 1;
-        base = file->data;
+        root->data = (u_char *) ".";
+        root->len = 1;
+        base->data = file->data;
 
     } else if (slash == file->data) {
-        root.data = (u_char *) "/";
-        root.len = 1;
-        base = slash + 1;
+        root->data = (u_char *) "/";
+        root->len = 1;
+        base->data = slash + 1;
 
     } else {
-        root.data = file->data;
-        root.len = (size_t) (slash - file->data);
-        base = slash + 1;
+        root->data = file->data;
+        root->len = (size_t) (slash - file->data);
+        base->data = slash + 1;
     }
 
-    base_len = (size_t) (file->data + file->len - base);
+    base->len = (size_t) (file->data + file->len - base->data);
 
-    if (base_len == 0) {
+    return base->len > 0 ? NGX_OK : NGX_ERROR;
+}
+
+static ngx_str_t *
+ngx_media_record_join(ngx_pool_t *pool, const ngx_str_t *dir,
+    const ngx_str_t *base)
+{
+    ngx_str_t  *path;
+
+    path = ngx_pcalloc(pool, sizeof(ngx_str_t));
+
+    if (path == NULL) {
+        return NULL;
+    }
+
+    path->len = dir->len + 1 + base->len;
+    path->data = ngx_pnalloc(pool, path->len + 1);
+
+    if (path->data == NULL) {
+        return NULL;
+    }
+
+    ngx_memcpy(path->data, dir->data, dir->len);
+    path->data[dir->len] = '/';
+    ngx_memcpy(path->data + dir->len + 1, base->data, base->len);
+    path->data[path->len] = '\0';
+
+    return path;
+}
+
+ngx_str_t *
+ngx_media_record_program_path(ngx_pool_t *pool, const ngx_str_t *file,
+    const ngx_str_t *application, const ngx_str_t *name)
+{
+    ngx_str_t   root, base, *dir;
+
+    if (pool == NULL || ngx_media_record_split(file, &root, &base) != NGX_OK) {
         return NULL;
     }
 
@@ -65,23 +104,46 @@ ngx_media_record_program_path(ngx_pool_t *pool, const ngx_str_t *file,
         return NULL;
     }
 
+    return ngx_media_record_join(pool, dir, &base);
+}
+
+ngx_str_t *
+ngx_media_record_worker_path(ngx_pool_t *pool, const ngx_str_t *file,
+    ngx_uint_t worker)
+{
+    ngx_str_t  root, base, *path;
+    int        n;
+
+    if (pool == NULL || ngx_media_record_split(file, &root, &base) != NGX_OK
+        || root.len > NGX_MEDIA_GRAPH_MAX_PATH)
+    {
+        return NULL;
+    }
+
+    if (root.len == 1 && root.data[0] == '/') {
+        root.len = 0;                       /* "/worker-N", not "//worker-N" */
+    }
+
     path = ngx_pcalloc(pool, sizeof(ngx_str_t));
 
     if (path == NULL) {
         return NULL;
     }
 
-    path->len = dir->len + 1 + base_len;
-    path->data = ngx_pnalloc(pool, path->len + 1);
+    n = snprintf(NULL, 0, "%.*s/worker-%lu/%.*s", (int) root.len,
+                 (char *) root.data, (unsigned long) worker, (int) base.len,
+                 (char *) base.data);
+
+    path->data = ngx_pnalloc(pool, (size_t) n + 1);
 
     if (path->data == NULL) {
         return NULL;
     }
 
-    ngx_memcpy(path->data, dir->data, dir->len);
-    path->data[dir->len] = '/';
-    ngx_memcpy(path->data + dir->len + 1, base, base_len);
-    path->data[path->len] = '\0';
+    path->len = (size_t) snprintf((char *) path->data, (size_t) n + 1,
+                                  "%.*s/worker-%lu/%.*s", (int) root.len,
+                                  (char *) root.data, (unsigned long) worker,
+                                  (int) base.len, (char *) base.data);
 
     return path;
 }
@@ -97,7 +159,7 @@ ngx_media_record_create(u_char *name)
     u_char  *p;
     int      fd;
 
-    fd = open((const char *) name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fd = open((const char *) name, O_WRONLY | O_CREAT | O_EXCL, 0644);
 
     if (fd != -1 || errno != ENOENT) {
         return fd;
@@ -113,25 +175,22 @@ ngx_media_record_create(u_char *name)
         *p = '/';
     }
 
-    return open((const char *) name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    return open((const char *) name, O_WRONLY | O_CREAT | O_EXCL, 0644);
 }
 
 /* part 1 is the configured path; later parts insert a sequence number */
-static ngx_int_t
-ngx_media_record_open_part(ngx_media_record_t *rec)
+static u_char *
+ngx_media_record_part_name(ngx_media_record_t *rec)
 {
     u_char  *dot, *p, *name;
     size_t   len;
-    int      fd;
-
-    rec->stats.parts++;
 
     if (rec->stats.parts == 1) {
         len = rec->conf.path.len + 1;
         name = ngx_alloc(len, NULL);
 
         if (name == NULL) {
-            return NGX_ERROR;
+            return NULL;
         }
 
         ngx_memcpy(name, rec->conf.path.data, rec->conf.path.len);
@@ -172,7 +231,7 @@ ngx_media_record_open_part(ngx_media_record_t *rec)
         name = ngx_alloc(len, NULL);
 
         if (name == NULL) {
-            return NGX_ERROR;
+            return NULL;
         }
 
         if (dot != NULL) {
@@ -187,7 +246,7 @@ ngx_media_record_open_part(ngx_media_record_t *rec)
 
             if (n < 0 || (size_t) n >= len) {
                 ngx_free(name);
-                return NGX_ERROR;
+                return NULL;
             }
 
         } else {
@@ -197,9 +256,35 @@ ngx_media_record_open_part(ngx_media_record_t *rec)
         }
     }
 
-    fd = ngx_media_record_create(name);
+    return name;
+}
 
-    ngx_free(name);
+/*
+ * A part is never opened over an existing file: after a reload the old
+ * generation's worker may still be writing it, and after a restart it is an
+ * earlier recording.  An existing part moves the writer to the next number.
+ */
+static ngx_int_t
+ngx_media_record_open_part(ngx_media_record_t *rec)
+{
+    u_char  *name;
+    int      fd, err;
+
+    do {
+        rec->stats.parts++;
+
+        name = ngx_media_record_part_name(rec);
+
+        if (name == NULL) {
+            return NGX_ERROR;
+        }
+
+        fd = ngx_media_record_create(name);
+        err = errno;
+
+        ngx_free(name);
+
+    } while (fd == -1 && err == EEXIST);
 
     if (fd == -1) {
         rec->stats.write_errors++;

@@ -117,7 +117,10 @@ name is relative to `.`; a value ending in `/` names no file and is refused
 when the configuration is read (so are `media_record_raw` and
 `media_record_iso` values ending in `/`).  The writer creates the directories.  The first part
 is exactly that path; each later part inserts its number before the extension
-(`program.ts` → `program-0002.ts`, `program` → `program-0002`).  I/O runs on a
+(`program.ts` → `program-0002.ts`, `program` → `program-0002`).  A part is never
+opened over an existing file: a part that exists — from an earlier run, or still
+held by the worker a reload is replacing — moves the writer to the next number,
+so a reload or restart continues in a new part and loses nothing.  I/O runs on a
 writer thread, never on the event loop, and reload closes the current part
 cleanly.
 
@@ -125,13 +128,21 @@ cleanly.
 
 Records the RAW tap: transport bytes exactly as they arrived, before demux and
 before selection.  Useful when the question is "did the publisher send that".
-The parts are named like `media_record`'s, but the tap is upstream of any
-program, so it is one file for every program.
+The tap is upstream of any program, so it is one recording for every program
+— per worker: every worker taps the transport it accepts, so each records to
+`<dir>/worker-<index>/<file name>` (`media_record_raw /rec/raw.ts` writes
+worker 0 to `/rec/worker-0/raw.ts`), with `media_record`'s part numbering.
+The index is the nginx worker number, so a reload's new worker uses the same
+directory and continues in a new part.
 
-### `media_record_iso <application/stream> <file>;`
+### `media_record_iso <source id> <file>;`
 
-Records one named source, before the selector, at `<file>`, with the same part
-numbering.  This is the per-source tap; it is independent of which source is
+Records one named source, before the selector, with the same part numbering.
+A source id names a source within its stream only, so the file is scoped per
+program as `media_record` scopes it: `media_record_iso encoder-a /rec/iso.ts`
+records `live/news`'s `encoder-a` to `/rec/live/news/iso.ts` and `live/sport`'s
+to `/rec/live/sport/iso.ts`.  Give it a file name other than `media_record`'s
+when both share a directory; the same path for both is refused.  This is the per-source tap; it is independent of which source is
 currently on air.
 
 ## Selection and failover

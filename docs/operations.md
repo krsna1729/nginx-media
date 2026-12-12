@@ -1275,10 +1275,11 @@ responsibility.
   that is the operator's decision.
 - It does not route the control plane between workers.  Routes act on the
   registry of the worker that accepts them.
-- It does not produce one *raw recording* per program.  `media_record` writes
-  each program to `<dir>/<application>/<name>/<file>`, as `media_hls` lays out
-  programs, but `media_record_raw` records transport bytes before any program
-  exists, so it names one file for every program.
+- It does not produce one *raw recording* per program.  `media_record` and
+  `media_record_iso` write each program to `<dir>/<application>/<name>/<file>`,
+  as `media_hls` lays out programs, but `media_record_raw` records transport
+  bytes before any program exists, so it writes one file per worker,
+  `<dir>/worker-<index>/<file>`, for every program that worker accepts.
 - It does not segment per destination.  A stream has one segmenter, shared
   by the local origin and every HLS push destination, and it follows the
   strictest destination (shortest duration, tightest maximum, longest window);

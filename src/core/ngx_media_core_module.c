@@ -617,6 +617,13 @@ ngx_media_hls_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     return NGX_CONF_OK;
 }
 
+static ngx_uint_t
+ngx_media_record_same_file(const ngx_str_t *a, const ngx_str_t *b)
+{
+    return a->len == b->len && b->len > 0
+           && ngx_memcmp(a->data, b->data, a->len) == 0;
+}
+
 static char *
 ngx_media_record_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 {
@@ -633,6 +640,14 @@ ngx_media_record_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
      */
     if (value[1].data[value[1].len - 1] == '/') {
         return "must name a file, not a directory";
+    }
+
+    if (cmd->conf == offsetof(ngx_media_policy_t, record_program_path)
+        && ngx_media_record_same_file(&value[1],
+               &((ngx_media_policy_t *) conf)->record_iso_path))
+    {
+        return "names the media_record_iso file: both record each program "
+               "to <dir>/<application>/<name>/<file>";
     }
 
     *slot = value[1];
@@ -654,6 +669,11 @@ ngx_media_record_iso_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 
     if (value[2].data[value[2].len - 1] == '/') {
         return "must name a file, not a directory";
+    }
+
+    if (ngx_media_record_same_file(&value[2], &policy->record_program_path)) {
+        return "names the media_record file: both record each program to "
+               "<dir>/<application>/<name>/<file>";
     }
 
     policy->record_iso_source = value[1];

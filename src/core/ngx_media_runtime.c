@@ -909,9 +909,26 @@ ngx_media_runtime_outputs_get(ngx_media_stream_t *stream, ngx_log_t *log)
     }
 
     if (policy->record_iso_path.len > 0) {
+        /*
+         * A source id names a source within its stream only: two streams
+         * with a source of the same id record to paths of their own.
+         */
+        ngx_str_t  *file = ngx_media_record_program_path(stream->pool,
+            &policy->record_iso_path, &stream->application, &stream->name);
+
         ngx_media_record_conf_default(&rec_conf);
 
-        rec_conf.path = policy->record_iso_path;
+        if (file == NULL) {
+            ngx_log_error(NGX_LOG_ERR, log, 0,
+                          "media: no iso recording path for %V/%V from "
+                          "\"%V\"", &stream->application, &stream->name,
+                          &policy->record_iso_path);
+            ngx_media_runtime_outputs_stop(out);
+            ngx_free(out);
+            return NULL;
+        }
+
+        rec_conf.path = *file;
         rec_conf.tap = NGX_MEDIA_RECORD_ISO;
 
         if (ngx_media_ts_mux_init(&out->iso_mux, NULL, log) != NGX_OK
@@ -2812,21 +2829,35 @@ ngx_media_runtime_arm(ngx_cycle_t *cycle, ngx_log_t *log)
     }
 
     if (policy != NULL && policy->record_raw_path.len > 0) {
-        ngx_media_record_conf_t  rec_conf;
+        ngx_media_record_conf_t   rec_conf;
+        ngx_str_t                *file;
+
+        /* every worker taps RAW, so each records to a path of its own */
+        file = ngx_media_record_worker_path(cycle->pool,
+                                            &policy->record_raw_path,
+                                            (ngx_uint_t) ngx_worker);
 
         ngx_media_record_conf_default(&rec_conf);
 
-        rec_conf.path = policy->record_raw_path;
         rec_conf.tap = NGX_MEDIA_RECORD_RAW;
 
-        if (ngx_media_record_init(&ngx_media_runtime_raw, &rec_conf, cycle->log)
-            == NGX_OK)
-        {
-            ngx_media_runtime_raw_started = 1;
-
-            ngx_log_error(NGX_LOG_NOTICE, cycle->log, 0,
-                          "media: raw recording started in %V",
+        if (file == NULL) {
+            ngx_log_error(NGX_LOG_ERR, cycle->log, 0,
+                          "media: no raw recording path from \"%V\"",
                           &policy->record_raw_path);
+
+        } else {
+            rec_conf.path = *file;
+
+            if (ngx_media_record_init(&ngx_media_runtime_raw, &rec_conf,
+                                      cycle->log)
+                == NGX_OK)
+            {
+                ngx_media_runtime_raw_started = 1;
+
+                ngx_log_error(NGX_LOG_NOTICE, cycle->log, 0,
+                              "media: raw recording started in %V", file);
+            }
         }
     }
 
