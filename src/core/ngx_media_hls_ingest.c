@@ -8,6 +8,7 @@
 #endif
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -645,6 +646,37 @@ ngx_media_hls_ingest_segment_name(const u_char *name, size_t len)
 /* no usable media playlist in the directory: order by segment name */
 #define NGX_MEDIA_HLS_INGEST_NO_PLAYLIST   (-100)
 
+static FILE *
+ngx_media_hls_ingest_open_regular(DIR *directory, const char *name)
+{
+    struct stat  st;
+    FILE        *file;
+    int          fd;
+
+    fd = openat(dirfd(directory), name,
+                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd == -1) {
+        return NULL;
+    }
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        file = fdopen(fd, "rb");
+        if (file != NULL) {
+            return file;
+        }
+    }
+
+    (void) close(fd);
+    return NULL;
+}
+
+static ngx_uint_t
+ngx_media_hls_ingest_is_regular(DIR *directory, const char *name,
+    struct stat *st)
+{
+    return fstatat(dirfd(directory), name, st, AT_SYMLINK_NOFOLLOW) == 0
+           && S_ISREG(st->st_mode);
+}
+
 /*
  * The next segment by the media playlist in the directory, if there is one:
  * NGX_OK with a name, NGX_DECLINED when the playlist lists nothing new yet,
@@ -656,13 +688,11 @@ ngx_media_hls_ingest_segment_name(const u_char *name, size_t len)
  */
 static ngx_int_t
 ngx_media_hls_ingest_next_by_playlist(ngx_media_hls_ingest_source_t *ingest,
-    u_char *out, size_t cap)
+    DIR *d, u_char *out, size_t cap)
 {
-    DIR            *d;
     struct dirent  *de;
     struct stat     st;
     time_t          newest = 0;
-    u_char          path[NGX_MEDIA_HLS_INGEST_NAME_MAX + 512];
     u_char          chosen[NGX_MEDIA_HLS_INGEST_NAME_MAX];
     char           *text, *line, *save;
     FILE           *file;
@@ -670,11 +700,6 @@ ngx_media_hls_ingest_next_by_playlist(ngx_media_hls_ingest_source_t *ingest,
     uint64_t        seq, base = 0;
     ngx_uint_t      media = 0, found = 0;
     ngx_int_t       rc = NGX_DECLINED;
-
-    d = opendir((char *) ingest->directory.data);
-    if (d == NULL) {
-        return NGX_ERROR;
-    }
 
     chosen[0] = '\0';
 
@@ -687,11 +712,7 @@ ngx_media_hls_ingest_next_by_playlist(ngx_media_hls_ingest_source_t *ingest,
             continue;
         }
 
-        if (snprintf((char *) path, sizeof(path), "%s/%s",
-                     ingest->directory.data, de->d_name)
-                >= (int) sizeof(path)
-            || stat((char *) path, &st) != 0)
-        {
+        if (!ngx_media_hls_ingest_is_regular(d, de->d_name, &st)) {
             continue;
         }
 
@@ -705,16 +726,11 @@ ngx_media_hls_ingest_next_by_playlist(ngx_media_hls_ingest_source_t *ingest,
         }
     }
 
-    closedir(d);
-
     if (!found) {
         return NGX_MEDIA_HLS_INGEST_NO_PLAYLIST;
     }
 
-    (void) snprintf((char *) path, sizeof(path), "%s/%s",
-                    ingest->directory.data, chosen);
-
-    file = fopen((char *) path, "rb");
+    file = ngx_media_hls_ingest_open_regular(d, (const char *) chosen);
     if (file == NULL) {
         return NGX_MEDIA_HLS_INGEST_NO_PLAYLIST;
     }
@@ -781,11 +797,7 @@ ngx_media_hls_ingest_next_by_playlist(ngx_media_hls_ingest_source_t *ingest,
                 && len < cap
                 && !ngx_media_hls_ingest_seen(ingest, (u_char *) name, len, 0))
             {
-                if (snprintf((char *) path, sizeof(path), "%s/%s",
-                             ingest->directory.data, name)
-                        < (int) sizeof(path)
-                    && access((char *) path, R_OK) == 0)
-                {
+                if (ngx_media_hls_ingest_is_regular(d, name, &st)) {
                     ngx_memcpy(out, name, len + 1);
                     ingest->last_seq = base + seq;
                     ingest->last_seq_set = 1;
@@ -821,26 +833,22 @@ ngx_media_hls_ingest_next_by_playlist(ngx_media_hls_ingest_source_t *ingest,
  * sequence number (see ngx_media_hls_ingest_cmp).
  */
 static ngx_int_t
-ngx_media_hls_ingest_next(ngx_media_hls_ingest_source_t *ingest, u_char *out,
-    size_t cap)
+ngx_media_hls_ingest_next(ngx_media_hls_ingest_source_t *ingest, DIR *d,
+    u_char *out, size_t cap)
 {
-    DIR            *d;
     struct dirent  *de;
+    struct stat     st;
     u_char          best[NGX_MEDIA_HLS_INGEST_NAME_MAX];
     ngx_uint_t      found = 0;
     ngx_int_t       rc;
 
-    rc = ngx_media_hls_ingest_next_by_playlist(ingest, out, cap);
+    rc = ngx_media_hls_ingest_next_by_playlist(ingest, d, out, cap);
 
     if (rc != NGX_MEDIA_HLS_INGEST_NO_PLAYLIST) {
         return rc;
     }
 
-    d = opendir((char *) ingest->directory.data);
-
-    if (d == NULL) {
-        return NGX_ERROR;
-    }
+    rewinddir(d);
 
     best[0] = '\0';
 
@@ -848,7 +856,9 @@ ngx_media_hls_ingest_next(ngx_media_hls_ingest_source_t *ingest, u_char *out,
 
         size_t  len = strlen(de->d_name);
 
-        if (!ngx_media_hls_ingest_segment_name((u_char *) de->d_name, len)) {
+        if (!ngx_media_hls_ingest_segment_name((u_char *) de->d_name, len)
+            || !ngx_media_hls_ingest_is_regular(d, de->d_name, &st))
+        {
             continue;
         }
 
@@ -864,8 +874,6 @@ ngx_media_hls_ingest_next(ngx_media_hls_ingest_source_t *ingest, u_char *out,
             found = 1;
         }
     }
-
-    closedir(d);
 
     if (!found || strlen((char *) best) >= cap) {
         return NGX_DECLINED;
@@ -886,6 +894,7 @@ ngx_media_hls_ingest_order(void **state, const char *directory,
 {
     ngx_media_hls_ingest_source_t  *ingest = *state;
     ngx_uint_t                      n = 0;
+    DIR                            *d;
 
     if (ingest == NULL) {
         ingest = calloc(1, sizeof(*ingest));
@@ -897,12 +906,18 @@ ngx_media_hls_ingest_order(void **state, const char *directory,
         *state = ingest;
     }
 
+    d = opendir(directory);
+    if (d == NULL) {
+        return 0;
+    }
     while (n < max
-           && ngx_media_hls_ingest_next(ingest, (u_char *) names[n], 256)
+           && ngx_media_hls_ingest_next(ingest, d, (u_char *) names[n], 256)
               == NGX_OK)
     {
         n++;
+        rewinddir(d);
     }
+    closedir(d);
 
     return n;
 }
@@ -939,7 +954,7 @@ ngx_media_hls_ingest_thread(void *data)
 {
     ngx_media_hls_ingest_source_t  *ingest = data;
     u_char                          name[NGX_MEDIA_HLS_INGEST_NAME_MAX];
-    u_char                          path[NGX_MEDIA_HLS_INGEST_NAME_MAX + 512];
+    DIR                            *directory;
     u_char                         *segment;
     FILE                           *file;
     size_t                          total;
@@ -963,20 +978,21 @@ ngx_media_hls_ingest_thread(void *data)
             break;
         }
 
-        if (ngx_media_hls_ingest_next(ingest, name, sizeof(name))
+        directory = opendir((const char *) ingest->directory.data);
+        if (directory == NULL) {
+            usleep(200000);
+            continue;
+        }
+        if (ngx_media_hls_ingest_next(ingest, directory, name, sizeof(name))
             != NGX_OK)
         {
+            closedir(directory);
             usleep(200000);
             continue;
         }
 
-        if (snprintf((char *) path, sizeof(path), "%s/%s",
-                     ingest->directory.data, name) >= (int) sizeof(path))
-        {
-            continue;
-        }
-
-        file = fopen((char *) path, "rb");
+        file = ngx_media_hls_ingest_open_regular(directory, (const char *) name);
+        closedir(directory);
 
         if (file == NULL) {
             ingest->failures++;
