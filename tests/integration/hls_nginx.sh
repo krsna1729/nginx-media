@@ -149,7 +149,9 @@ done
 # <dir>/<application>/<name>/<file>: the same path for both is refused,
 # whichever comes first
 for pair in "media_record $RUN/rec/same.ts;|media_record_iso encoder-a $RUN/rec/same.ts;" \
-            "media_record_iso encoder-a $RUN/rec/same.ts;|media_record $RUN/rec/same.ts;"
+            "media_record_iso encoder-a $RUN/rec/same.ts;|media_record $RUN/rec/same.ts;" \
+            "media_record $RUN/rec/same.ts;|media_record_iso encoder-a $RUN/rec//same.ts;" \
+            "media_record same.ts;|media_record_iso encoder-a ./same.ts;"
 do
     grep -v '^media_record' "$RUN/conf/nginx.conf" \
         | sed -e "1i ${pair%%|*}" -e "1i ${pair#*|}" > "$RUN/conf/bad.conf"

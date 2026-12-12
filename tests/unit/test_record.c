@@ -368,6 +368,71 @@ main(void)
         (void) unlink(third);
     }
 
+    TEST_CASE("a restarted writer continues after the highest part, not in a gap");
+    {
+        ngx_media_record_t  gap;
+        FILE               *fp;
+        const char         *first = REC_DIR "/gap.ts";
+        const char         *third = REC_DIR "/gap-0003.ts";
+        const char         *fourth = REC_DIR "/gap-0004.ts";
+
+        /* a retention job removed parts 1 and 2; part 3 is the newest */
+        (void) unlink(first);
+        (void) unlink(REC_DIR "/gap-0002.ts");
+        (void) unlink(fourth);
+
+        fp = fopen(third, "w");
+        TEST_ASSERT_NOT_NULL(fp);
+        if (fp != NULL) {
+            fputs("old", fp);
+            fclose(fp);
+        }
+
+        ngx_media_record_conf_default(&conf);
+        conf.path.data = (u_char *) first;
+        conf.path.len = strlen(first);
+        TEST_ASSERT_EQ_INT(ngx_media_record_init(&gap, &conf, NULL), NGX_OK);
+
+        buf = payload(0);
+        TEST_ASSERT_NOT_NULL(buf);
+        TEST_ASSERT_EQ_INT(ngx_media_record_append(&gap, buf, 0, JOB_LEN),
+                           NGX_OK);
+        ngx_media_buf_unref(buf);
+        ngx_media_record_stop(&gap);
+
+        ngx_media_record_stats(&gap, &stats);
+        TEST_ASSERT_EQ_U64(stats.write_errors, 0);
+        TEST_ASSERT_EQ_U64(stats.parts, 4);
+        TEST_ASSERT_EQ_U64(file_size(first), 0);
+        TEST_ASSERT_EQ_U64(file_size(third), 3);
+        TEST_ASSERT_EQ_U64(file_size(fourth), JOB_LEN);
+
+        (void) unlink(third);
+        (void) unlink(fourth);
+    }
+
+    TEST_CASE("the same file is the same however the path spells it");
+    {
+        ngx_str_t  x = ngx_string("x.ts");
+        ngx_str_t  dot_x = ngx_string("./x.ts");
+        ngx_str_t  root_x = ngx_string("/x.ts");
+        ngx_str_t  root2_x = ngx_string("//x.ts");
+        ngx_str_t  rec_x = ngx_string("/rec/x.ts");
+        ngx_str_t  rec2_x = ngx_string("/rec//x.ts");
+        ngx_str_t  rec_y = ngx_string("/rec/y.ts");
+        ngx_str_t  other_x = ngx_string("/other/x.ts");
+        ngx_str_t  none = ngx_null_string;
+
+        TEST_ASSERT(ngx_media_record_same_file(&x, &dot_x));
+        TEST_ASSERT(ngx_media_record_same_file(&root_x, &root2_x));
+        TEST_ASSERT(ngx_media_record_same_file(&rec_x, &rec2_x));
+        TEST_ASSERT(ngx_media_record_same_file(&rec_x, &rec_x));
+        TEST_ASSERT(!ngx_media_record_same_file(&rec_x, &rec_y));
+        TEST_ASSERT(!ngx_media_record_same_file(&rec_x, &other_x));
+        TEST_ASSERT(!ngx_media_record_same_file(&x, &root_x));
+        TEST_ASSERT(!ngx_media_record_same_file(&rec_x, &none));
+    }
+
     TEST_CASE("validation and NULL tolerance");
     ngx_media_record_stats(NULL, &stats);
     TEST_ASSERT_EQ_U64(stats.bytes_written, 0);

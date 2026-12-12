@@ -21,6 +21,7 @@
 #include "ngx_media_egress_manager.h"
 #include "ngx_media_key.h"
 #include "ngx_media_dns.h"
+#include "ngx_media_record.h"
 #include <ngx_process_cycle.h>
 
 #include <openssl/crypto.h>
@@ -615,13 +616,6 @@ ngx_media_hls_cmd(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     policy->hls_path = value[1];
 
     return NGX_CONF_OK;
-}
-
-static ngx_uint_t
-ngx_media_record_same_file(const ngx_str_t *a, const ngx_str_t *b)
-{
-    return a->len == b->len && b->len > 0
-           && ngx_memcmp(a->data, b->data, a->len) == 0;
 }
 
 static char *

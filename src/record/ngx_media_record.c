@@ -3,6 +3,7 @@
 #include "ngx_media_hls_segmenter.h"
 #include "ngx_media_graph.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -59,6 +60,31 @@ ngx_media_record_split(const ngx_str_t *file, ngx_str_t *root,
     base->len = (size_t) (file->data + file->len - base->data);
 
     return base->len > 0 ? NGX_OK : NGX_ERROR;
+}
+
+ngx_uint_t
+ngx_media_record_same_file(const ngx_str_t *a, const ngx_str_t *b)
+{
+    ngx_str_t  root_a, base_a, root_b, base_b;
+
+    if (ngx_media_record_split(a, &root_a, &base_a) != NGX_OK
+        || ngx_media_record_split(b, &root_b, &base_b) != NGX_OK)
+    {
+        return 0;
+    }
+
+    /* "/rec//x.ts" is "/rec/x.ts": the separator run belongs to neither */
+    while (root_a.len > 1 && root_a.data[root_a.len - 1] == '/') {
+        root_a.len--;
+    }
+
+    while (root_b.len > 1 && root_b.data[root_b.len - 1] == '/') {
+        root_b.len--;
+    }
+
+    return root_a.len == root_b.len && base_a.len == base_b.len
+           && ngx_memcmp(root_a.data, root_b.data, root_a.len) == 0
+           && ngx_memcmp(base_a.data, base_b.data, base_a.len) == 0;
 }
 
 static ngx_str_t *
@@ -260,9 +286,101 @@ ngx_media_record_part_name(ngx_media_record_t *rec)
 }
 
 /*
+ * The number of a part file's name, 0 when the name is not one of this
+ * recording's parts: <base> is part 1, <prefix>-<digits><suffix> part n.
+ */
+static uint64_t
+ngx_media_record_part_number(const char *entry, const ngx_str_t *base,
+    size_t prefix)
+{
+    size_t        len = strlen(entry), suffix = base->len - prefix, i;
+    uint64_t      n = 0;
+
+    if (len == base->len && ngx_memcmp(entry, base->data, len) == 0) {
+        return 1;
+    }
+
+    if (len < prefix + 2 + suffix
+        || ngx_memcmp(entry, base->data, prefix) != 0
+        || entry[prefix] != '-'
+        || ngx_memcmp(entry + len - suffix, base->data + prefix, suffix) != 0)
+    {
+        return 0;
+    }
+
+    for (i = prefix + 1; i < len - suffix; i++) {
+        if (entry[i] < '0' || entry[i] > '9'
+            || n > (NGX_MEDIA_RECORD_MAX_PART - 9) / 10)
+        {
+            return 0;
+        }
+
+        n = n * 10 + (uint64_t) (entry[i] - '0');
+    }
+
+    return n;
+}
+
+/*
+ * The highest part already in the recording's directory, so a restarted
+ * writer continues after it and part numbers follow time order even when
+ * a retention job removed the oldest parts.  The scan stops after
+ * NGX_MEDIA_RECORD_SCAN_MAX entries; O_EXCL still keeps any part it missed
+ * from being overwritten.
+ */
+static uint64_t
+ngx_media_record_highest_part(const ngx_str_t *path)
+{
+    ngx_str_t       root, base;
+    u_char         *dot;
+    size_t          prefix;
+    char           *dir;
+    DIR            *d;
+    struct dirent  *e;
+    uint64_t        n, highest = 0;
+    ngx_uint_t      seen = 0;
+
+    if (ngx_media_record_split(path, &root, &base) != NGX_OK) {
+        return 0;
+    }
+
+    dot = ngx_media_strrlchr(base.data, base.data + base.len, '.');
+    prefix = dot != NULL ? (size_t) (dot - base.data) : base.len;
+
+    dir = ngx_alloc(root.len + 1, NULL);
+
+    if (dir == NULL) {
+        return 0;
+    }
+
+    ngx_memcpy(dir, root.data, root.len);
+    dir[root.len] = '\0';
+
+    d = opendir(dir);
+    ngx_free(dir);
+
+    if (d == NULL) {
+        return 0;
+    }
+
+    while (seen++ < NGX_MEDIA_RECORD_SCAN_MAX && (e = readdir(d)) != NULL) {
+        n = ngx_media_record_part_number(e->d_name, &base, prefix);
+
+        if (n > highest) {
+            highest = n;
+        }
+    }
+
+    (void) closedir(d);
+
+    return highest;
+}
+
+/*
  * A part is never opened over an existing file: after a reload the old
  * generation's worker may still be writing it, and after a restart it is an
- * earlier recording.  An existing part moves the writer to the next number.
+ * earlier recording.  A writer's first part follows the highest one already
+ * there; an existing part still moves the writer to the next number.
  */
 static ngx_int_t
 ngx_media_record_open_part(ngx_media_record_t *rec)
@@ -270,7 +388,16 @@ ngx_media_record_open_part(ngx_media_record_t *rec)
     u_char  *name;
     int      fd, err;
 
+    if (rec->stats.parts == 0) {
+        rec->stats.parts = ngx_media_record_highest_part(&rec->conf.path);
+    }
+
     do {
+        if (rec->stats.parts >= NGX_MEDIA_RECORD_MAX_PART) {
+            rec->stats.write_errors++;
+            return NGX_ERROR;
+        }
+
         rec->stats.parts++;
 
         name = ngx_media_record_part_name(rec);

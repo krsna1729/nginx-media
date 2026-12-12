@@ -118,9 +118,11 @@ when the configuration is read (so are `media_record_raw` and
 `media_record_iso` values ending in `/`).  The writer creates the directories.  The first part
 is exactly that path; each later part inserts its number before the extension
 (`program.ts` → `program-0002.ts`, `program` → `program-0002`).  A part is never
-opened over an existing file: a part that exists — from an earlier run, or still
-held by the worker a reload is replacing — moves the writer to the next number,
-so a reload or restart continues in a new part and loses nothing.  I/O runs on a
+opened over an existing file.  A writer starts after the highest part already
+in the directory — from an earlier run, or still held by the worker a reload is
+replacing — so a reload or restart continues in a new part, loses nothing, and
+part numbers follow time order even after the oldest parts were removed.  A
+part that appears meanwhile moves the writer to the next number.  I/O runs on a
 writer thread, never on the event loop, and reload closes the current part
 cleanly.
 
@@ -142,7 +144,8 @@ A source id names a source within its stream only, so the file is scoped per
 program as `media_record` scopes it: `media_record_iso encoder-a /rec/iso.ts`
 records `live/news`'s `encoder-a` to `/rec/live/news/iso.ts` and `live/sport`'s
 to `/rec/live/sport/iso.ts`.  Give it a file name other than `media_record`'s
-when both share a directory; the same path for both is refused.  This is the per-source tap; it is independent of which source is
+when both share a directory; the same file for both is refused, however
+the path spells it (`x.ts`, `./x.ts`).  This is the per-source tap; it is independent of which source is
 currently on air.
 
 ## Selection and failover
