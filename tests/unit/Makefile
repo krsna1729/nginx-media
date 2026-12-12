@@ -119,7 +119,7 @@ $$(addprefix $(2)/,$$(filter-out test_http test_hls_ingest,$(3))): $(2)/%: build
 
 $(2)/test_hls_ingest: build/obj/$(1)/common/test_hls_ingest.o $$($(1)_COMMON) build/obj/$(1)/common/src/core/ngx_media_hls_ingest.o build/obj/$(1)/.config
 	@mkdir -p $$(@D)
-	$(4) $(5) $$(WARN) $(6) $$(LDFLAGS) -o $$@ $$(filter %.o,$$^) $$(LDLIBS) -Wl,--wrap=fopen
+	$(4) $(5) $$(WARN) $(6) $$(LDFLAGS) -o $$@ $$(filter %.o,$$^) $$(LDLIBS) -Wl,--wrap=fdopen
 
 $(2)/test_http: build/obj/$(1)/http/test_http.o $$($(1)_HTTP) build/obj/$(1)/.config
 	@mkdir -p $$(@D)

@@ -182,6 +182,10 @@ refused. Accepted bodies
 use nginx's clean file-only mode: rejected, interrupted and failed-rename
 uploads leave no temporary files after request cleanup. A successful rename
 still publishes the whole object atomically, including replacement uploads.
+The reader opens only regular playlists and segments relative to the source
+directory, and does not follow symlinks to those files. Keep the configured
+ingest root and its source directories writable only by the worker and
+trusted local publishers.
 Restrict network access to expected encoders anyway. The key is part of the
 URL: use HTTPS, disable access logging for the ingest location or redact the
 request URI, and ensure upstream proxies do not record it.
