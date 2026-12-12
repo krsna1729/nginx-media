@@ -29,6 +29,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #define ROOT_DIR    ".build/hls-ingest"
 #define DIR_A       ROOT_DIR "/a"
@@ -62,7 +63,7 @@ static atomic_uint  read_errors;
 static atomic_uint  next_segment_waiting;
 static atomic_uint  read_next_segment;
 
-FILE *__real_fopen(const char *path, const char *mode);
+FILE *__real_fdopen(int fd, const char *mode);
 
 /* Return real, decodable TS packets once, then fail the same stdio read. */
 static ssize_t
@@ -87,26 +88,37 @@ failed_segment_close(void *cookie)
 }
 
 FILE *
-__wrap_fopen(const char *path, const char *mode)
+__wrap_fdopen(int fd, const char *mode)
 {
     FILE                   *file, *failed;
     cookie_io_functions_t   io = { .read = failed_segment_read,
                                    .close = failed_segment_close };
+    char                    fd_path[64], path[4096];
+    const char             *relative;
+    ssize_t                 len;
 
-    file = __real_fopen(path, mode);
+    file = __real_fdopen(fd, mode);
     if (file == NULL || strcmp(mode, "rb") != 0) {
         return file;
     }
 
-    if (strcmp(path, DIR_ERROR "/seg-00001.ts") == 0) {
+    (void) snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
+    len = readlink(fd_path, path, sizeof(path) - 1);
+    if (len < 0) {
+        return file;
+    }
+    path[len] = '\0';
+    relative = strstr(path, "/" DIR_ERROR "/");
+    if (relative == NULL) {
+        return file;
+    }
+    relative++;
+    if (strcmp(relative, DIR_ERROR "/seg-00001.ts") == 0) {
         failed = fopencookie(file, mode, io);
-        if (failed == NULL) {
-            fclose(file);
-        }
-        return failed;
+        return (failed != NULL) ? failed : file;
     }
 
-    if (strcmp(path, DIR_ERROR "/seg-00002.ts") == 0) {
+    if (strcmp(relative, DIR_ERROR "/seg-00002.ts") == 0) {
         /* The previous segment is fully handled before the worker drains. */
         atomic_store(&next_segment_waiting, 1);
         while (!atomic_load(&read_next_segment)) {
@@ -390,6 +402,29 @@ test_ingest_order(void)
     n = ngx_media_hls_ingest_order(&state, ROOT_DIR "/playlist", names, 16);
     TEST_ASSERT_EQ_INT(n, 1);
     TEST_ASSERT(strcmp(names[0], "papa.ts") == 0);
+    ngx_media_hls_ingest_order_free(state);
+    state = NULL;
+
+    TEST_CASE("the reader selects only regular files in the source directory");
+    empty_dir(ROOT_DIR "/regular");
+    touch(ROOT_DIR "/regular", "seg3.ts");
+    TEST_ASSERT(symlink("seg3.ts", ROOT_DIR "/regular/seg1.ts") == 0);
+    TEST_ASSERT(mkfifo(ROOT_DIR "/regular/seg2.ts", 0600) == 0);
+    write_text(ROOT_DIR "/playlist", "linked.m3u8",
+               "#EXTM3U\n#EXTINF:2.0,\nseg1.ts\n");
+    TEST_ASSERT(symlink("../playlist/linked.m3u8",
+                        ROOT_DIR "/regular/live.m3u8") == 0);
+    n = ngx_media_hls_ingest_order(&state, ROOT_DIR "/regular", names, 16);
+    TEST_ASSERT_EQ_INT(n, 1);
+    TEST_ASSERT(strcmp(names[0], "seg3.ts") == 0);
+    ngx_media_hls_ingest_order_free(state);
+    state = NULL;
+    write_text(ROOT_DIR "/regular", "live-real.m3u8",
+               "#EXTM3U\n#EXTINF:2.0,\nseg1.ts\n"
+               "#EXTINF:2.0,\nseg2.ts\n#EXTINF:2.0,\nseg3.ts\n");
+    n = ngx_media_hls_ingest_order(&state, ROOT_DIR "/regular", names, 16);
+    TEST_ASSERT_EQ_INT(n, 1);
+    TEST_ASSERT(strcmp(names[0], "seg3.ts") == 0);
     ngx_media_hls_ingest_order_free(state);
     state = NULL;
 
