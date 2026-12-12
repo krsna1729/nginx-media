@@ -238,11 +238,12 @@ failed:
 }
 
 static void
-mark_transport_error(int epoll_id, peer_t *peer, const char *reason)
+mark_transport_error(int epoll_id, peer_t *peer, const char *reason,
+    int measurement_active)
 {
     fprintf(stderr, "SRT transport error for %s: %s\n", peer->destination,
             reason);
-    peer->transport_error = 1;
+    peer->transport_error |= measurement_active;
     if (peer->sock != SRT_INVALID_SOCK) {
         (void) srt_epoll_remove_usock(epoll_id, peer->sock);
         (void) srt_close(peer->sock);
@@ -685,7 +686,8 @@ main(int argc, char **argv)
                     }
                     if (quality_mode) {
                         mark_transport_error(epoll_id, &peers[peer_index],
-                                             "SRT_EPOLL_ERR");
+                                             "SRT_EPOLL_ERR",
+                                             measurement_active);
                         continue;
                     }
                 }
@@ -771,7 +773,7 @@ main(int argc, char **argv)
                             (void) srt_close(peers[peer_index].sock);
                             peers[peer_index].sock = SRT_INVALID_SOCK;
                         }
-                        peers[peer_index].transport_error = 1;
+                        peers[peer_index].transport_error |= measurement_active;
                     }
                     if (srt_setsockopt(accepted, 0, SRTO_RCVSYN, &nonblocking,
                                        sizeof(nonblocking)) == SRT_ERROR)
@@ -849,7 +851,7 @@ main(int argc, char **argv)
                         if (quality_mode) {
                             mark_transport_error(
                                 epoll_id, &peers[peer_index],
-                                srt_getlasterror_str());
+                                srt_getlasterror_str(), measurement_active);
                         } else {
                             fprintf(stderr, "SRT receive failed for %s: %s\n",
                                     peers[peer_index].destination,
@@ -861,7 +863,8 @@ main(int argc, char **argv)
                     if (received == 0) {
                         if (quality_mode) {
                             mark_transport_error(epoll_id, &peers[peer_index],
-                                                 "peer closed receive stream");
+                                                 "peer closed receive stream",
+                                                 measurement_active);
                         } else {
                             fprintf(stderr,
                                     "SRT peer %s closed its receive stream\n",
@@ -908,6 +911,10 @@ main(int argc, char **argv)
             snapshot_requested = 0;
             if (toggle && !measurement_active) {
                 for (peer_index = 0; peer_index < connected; peer_index++) {
+                    /* A recovered warm-up failure stays in the log. A peer
+                     * still disconnected at the start fails the window. */
+                    peers[peer_index].transport_error =
+                        peers[peer_index].sock == SRT_INVALID_SOCK;
                     peers[peer_index].ts_packets = 0;
                     peers[peer_index].ts_sync_errors = 0;
                     peers[peer_index].ts_continuity_errors = 0;

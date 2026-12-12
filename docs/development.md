@@ -342,6 +342,10 @@ passed its own checks. `CAPACITY_QUALITY_MIXES` selects a subset;
 
 `CAPACITY_QUALITY_STEPS` chooses the strictly increasing destination counts
 (starting at one), and `CAPACITY_QUALITY_SECONDS` sets each measurement window.
+For SRT, a receiver must be connected when the window opens and any
+disconnect or replacement within the window fails the rung. A warm-up
+disconnect that recovered before the window still appears in
+`srt-receiver.log` but does not fail the measured interval.
 
 `make bench-core-critical-paths` rebuilds the configured native nginx recipe in
 an isolated temporary tree and measures buffer references, feed publish/read,
