@@ -56,6 +56,24 @@ another worker gets `NetStream.Play.StreamNotFound` instead of starting a
 session that cannot deliver frames. Play requests are not routed internally;
 use a single worker for RTMP playback if clients must always reach the owner.
 
+### Kernel TLS for HTTPS destinations
+
+HTTPS uploads use userspace TLS if kernel TLS is unavailable. To enable send
+offload, use a Linux host with `CONFIG_TLS` and an OpenSSL build with kTLS
+support. If `CONFIG_TLS` is a module, run this on the machine or VM running
+NGINX or its container engine, not inside the container:
+
+```sh
+sudo modprobe tls
+grep -w tls /proc/sys/net/ipv4/tcp_available_ulp
+```
+
+On a systemd host, add a line containing `tls` to
+`/etc/modules-load.d/nginx-media.conf` to load it at boot. Do not make the
+container privileged. The ULP check confirms kernel availability; for actual
+offload, check the upload's `TLS connected` log for `ktls_send=on`. A hybrid
+TLS handshake does not by itself prove record offload.
+
 ## What to watch
 
 ### Fanout delay is the capacity metric

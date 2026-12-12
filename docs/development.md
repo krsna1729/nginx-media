@@ -143,9 +143,12 @@ and warns when it is older than 3.5. Each outgoing HTTPS connection logs
 `TLS connected <version> group=<group> ktls_send=on|off`.
 
 `hls-pull` and `rtmps` assert the hybrid group when OpenSSL is 3.5 or newer.
-`REQUIRE_KTLS=1 make hls-push` also requires the upload to use kTLS on a
-hybrid connection; load the kernel module first (`sudo modprobe tls`). CI sets
-it for the container suite.
+`REQUIRE_KTLS=1 make hls-push` also requires the upload to use kTLS on a hybrid
+connection. The [Debian container CI job](../.github/workflows/ci.yml) loads
+`tls` on the runner host before setting `REQUIRE_KTLS=1`. The main and tagged
+release suites test HTTPS interoperability without requiring kernel offload;
+use the [host setup](operations.md#kernel-tls-for-https-destinations) when
+running the strict proof locally.
 
 The release workflow ships both from the same tag: the dynamic binary against
 the pinned Haivision/srt, and `nginx-<version>-linux-x86_64-static.tar.gz`
