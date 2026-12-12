@@ -651,10 +651,13 @@ ngx_media_hls_ingest_open_regular(DIR *directory, const char *name)
 {
     struct stat  st;
     FILE        *file;
-    int          fd;
+    int          fd, dfd;
 
-    fd = openat(dirfd(directory), name,
-                O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    dfd = dirfd(directory);
+    if (dfd < 0) {
+        return NULL;
+    }
+    fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd == -1) {
         return NULL;
     }
@@ -673,7 +676,9 @@ static ngx_uint_t
 ngx_media_hls_ingest_is_regular(DIR *directory, const char *name,
     struct stat *st)
 {
-    return fstatat(dirfd(directory), name, st, AT_SYMLINK_NOFOLLOW) == 0
+    int  dfd = dirfd(directory);
+
+    return dfd >= 0 && fstatat(dfd, name, st, AT_SYMLINK_NOFOLLOW) == 0
            && S_ISREG(st->st_mode);
 }
 
