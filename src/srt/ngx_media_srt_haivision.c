@@ -1237,7 +1237,12 @@ ngx_media_srt_haivision_connect_shared(const u_char *host, ngx_uint_t port,
 static ngx_int_t
 ngx_media_srt_haivision_connect_state(ngx_media_srt_session_t *session)
 {
-    switch (srt_getsockstate(session->sock)) {
+    SRT_SOCKSTATUS  state;
+    int             reason;
+    char            detail[128];
+
+    state = srt_getsockstate(session->sock);
+    switch (state) {
 
     case SRTS_CONNECTED:
         return NGX_OK;
@@ -1248,8 +1253,11 @@ ngx_media_srt_haivision_connect_state(ngx_media_srt_session_t *session)
         return NGX_AGAIN;
 
     default:
-        ngx_media_srt_note_error(
-            srt_rejectreason_str(srt_getrejectreason(session->sock)));
+        reason = srt_getrejectreason(session->sock);
+        (void) snprintf(detail, sizeof(detail),
+                        "libsrt state=%d reject=%d (%s)", (int) state,
+                        reason, srt_rejectreason_str(reason));
+        ngx_media_srt_note_error(detail);
         return NGX_ERROR;
     }
 }

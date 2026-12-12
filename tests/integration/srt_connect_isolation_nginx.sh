@@ -171,6 +171,8 @@ echo "   d00 failed attempts so far: $FAILED"
     || fail "live/back went ${GAP} ms without a frame: the dead lane-mates stalled d16"
 [ "$FAILED" -ge 2 ] \
     || fail "d00 was not failed and retried while it could not connect ($FAILED attempts)"
+[ "$(grep -c -E 'srt output 0 handshake failed: (local connect deadline expired|libsrt state=[0-9]+ reject=)' "$LOG" || true)" -ge 2 ] \
+    || fail "d00 handshake failures did not report the deadline or libsrt state"
 
 if grep -qE '\[(alert|emerg)\]|signal [0-9]+|AddressSanitizer' "$LOG"; then
     fail "worker reported an alert or crash"

@@ -766,6 +766,7 @@ ngx_media_srt_out_connect(ngx_media_srt_outputs_t *outs,
     uint64_t                     epoch;
     ngx_uint_t                   started, choice;
     ngx_int_t                    rc;
+    const char                  *connect_failure = NULL;
 
     if (dest->closing != NULL || dest->retry_at > now) {
         (void) pthread_mutex_unlock(&dest->mutex);
@@ -796,7 +797,10 @@ ngx_media_srt_out_connect(ngx_media_srt_outputs_t *outs,
         rc = (pending != NULL) ? ngx_media_srt_session_connect_state(pending)
                                : NGX_ERROR;
         if (rc == NGX_AGAIN && now >= deadline) {
+            connect_failure = "local connect deadline expired";
             rc = NGX_ERROR;
+        } else if (rc == NGX_ERROR && pending != NULL) {
+            connect_failure = ngx_media_srt_last_error();
         }
     }
 
@@ -835,6 +839,11 @@ ngx_media_srt_out_connect(ngx_media_srt_outputs_t *outs,
         dest->retry_at = now + NGX_MEDIA_SRT_DEST_RETRY;
         ngx_media_srt_out_defer_close(outs, dest, pending);
         (void) pthread_mutex_unlock(&dest->mutex);
+        if (connect_failure != NULL) {
+            ngx_log_error(NGX_LOG_WARN, outs->log, 0,
+                          "media: srt output %ui handshake failed: %s",
+                          index, connect_failure);
+        }
         ngx_media_dns_release(dns);
         ngx_media_srt_out_report(outs, index, NGX_MEDIA_SRT_OUT_EVENT_FAILED);
         return 1;

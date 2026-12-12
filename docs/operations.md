@@ -50,6 +50,8 @@ A lookup failure or connection timeout retries after one second. Cancelling
 a lookup frees its capacity without interrupting other lookups. A cancelled
 SRT handshake is closed off the sender lane; it keeps its output slot until
 that close finishes, but other destinations continue sending.
+Failed SRT handshakes log either a local connect deadline or the libsrt
+socket state and reject reason, before the worker reports the retry.
 
 RTMP playback is served by the program's owner worker. A play request reaching
 another worker gets `NetStream.Play.StreamNotFound` instead of starting a
