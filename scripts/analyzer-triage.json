@@ -22,7 +22,7 @@
   },
   {
     "lane": "gcc",
-    "fingerprint": "849b782a981e7db846e20350351d6589cc460420ca2fe1d8647418504e03a592",
+    "fingerprint": "a6c7b59faf18ef0e481242662ed8ed34a4c47a4c15ec95ce7e2b944b6486cbc8",
     "reason": "Same impossible repeated freed caller-head trace as the adjacent haivision session_close diagnostic. Unlink-before-free in ngx_media_srt_haivision_session_close excludes another visit to that node; session_shutdown never frees the wrapper. Destination ownership serializes under dest->mutex, and teardown joins senders and the pending-close reaper before traversing the backend. Ingest owns accepted closes on its single joined thread. No concurrent caller traversal remains during backend shutdown.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
