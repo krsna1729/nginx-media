@@ -241,8 +241,9 @@ static void
 mark_transport_error(int epoll_id, peer_t *peer, const char *reason,
     int measurement_active)
 {
-    fprintf(stderr, "SRT transport error for %s: %s\n", peer->destination,
-            reason);
+    fprintf(stderr, "SRT transport error for %s: %s (accepted state=%d reject=%d)\n",
+            peer->destination, reason, (int) srt_getsockstate(peer->sock),
+            srt_getrejectreason(peer->sock));
     peer->transport_error |= measurement_active;
     if (peer->sock != SRT_INVALID_SOCK) {
         (void) srt_epoll_remove_usock(epoll_id, peer->sock);
