@@ -1258,6 +1258,15 @@ ngx_media_srt_haivision_connect_state(ngx_media_srt_session_t *session)
 
     default:
         reason = srt_getrejectreason(session->sock);
+        /*
+         * libsrt clears its connecting flag before publishing connected.
+         * BROKEN without a reject reason can be that intermediate state.
+         * Keep polling the same socket within the caller's existing deadline.
+         */
+        if (state == SRTS_BROKEN && reason == SRT_REJ_UNKNOWN) {
+            return NGX_AGAIN;
+        }
+
         (void) snprintf(detail, sizeof(detail),
                         "libsrt state=%d reject=%d (%s)", (int) state,
                         reason, srt_rejectreason_str(reason));
