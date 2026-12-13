@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # SRT destinations that never answer the handshake do not stall the healthy
-# destination that shares their lane.
+# destination that shares their lane, even if its first state sample is
+# transiently BROKEN with no reject reason (issue #49).
 #
 # An egress lane serves all of its destinations from one thread, so a connect
 # that waits for its handshake holds every lane-mate for the whole connect
@@ -58,6 +59,12 @@ fail() {
     exit 1
 }
 
+fixture="$RUN/srt-connect-status.so"
+srt_cflags="$(pkg-config --cflags srt)" || fail "could not find libsrt headers"
+${CC:-cc} -shared -fPIC -Wall -Wextra -Werror $srt_cflags \
+    "$ROOT/tests/integration/srt_connect_status_fixture.c" -ldl -o "$fixture" \
+    || fail "could not build the libsrt status fixture"
+
 # bound, never read: datagrams are dropped without an ICMP error, so the
 # caller sees a peer that simply never answers
 python3 -c '
@@ -90,7 +97,7 @@ http {
 EOF
 
 "$NGINX" -p "$RUN" -c conf/nginx.conf -t >/dev/null 2>&1 || fail "config rejected"
-"$NGINX" -p "$RUN" -c conf/nginx.conf || fail "nginx did not start"
+LD_PRELOAD="$fixture" "$NGINX" -p "$RUN" -c conf/nginx.conf || fail "nginx did not start"
 
 for _ in $(seq 1 100); do
     grep -q 'srt listener ready' "$LOG" 2>/dev/null && break
@@ -126,10 +133,15 @@ for i in $(seq 0 $(( COUNT - 1 ))); do
 done
 
 for _ in $(seq 1 300); do
+    if grep -q 'srt output 16 not connected' "$LOG"; then
+        fail "the healthy destination retried instead of completing its first handshake"
+    fi
     grep -q 'srt output 16 connected' "$LOG" && break
     sleep 0.1
 done
 grep -q 'srt output 16 connected' "$LOG" || fail "the healthy destination never connected"
+grep -q 'srt status fixture: injected BROKEN/UNKNOWN' "$LOG" \
+    || fail "the transient BROKEN state was not injected"
 
 frames() {
     curl -fsS -m 2 "$API/streams/live/back" 2>/dev/null \

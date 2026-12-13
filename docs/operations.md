@@ -54,6 +54,9 @@ An SRT `dial failed` warning means the socket setup or connect call failed
 before the lane could poll the handshake. A `handshake failed` warning
 reports the local connect deadline or the libsrt socket state and reject
 reason. The lane logs either warning before reporting the retry.
+An in-progress socket that reports `BROKEN` without a reject reason is still
+polled until it connects or reaches the same deadline. An explicit reject
+fails the attempt immediately.
 
 RTMP playback is served by the program's owner worker. A play request reaching
 another worker gets `NetStream.Play.StreamNotFound` instead of starting a
