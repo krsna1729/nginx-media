@@ -1107,6 +1107,8 @@ ngx_media_srt_haivision_connect_shared(const u_char *host, ngx_uint_t port,
     SRTSOCKET                 sock;
     int                       transtype, timeout, sndsyn, rcvsyn;
 
+    ngx_media_srt_error[0] = '\0';
+
     if (host == NULL || host[0] == '\0' || port == 0 || port > 65535) {
         ngx_media_srt_note_error("invalid destination");
         return NULL;
@@ -1176,6 +1178,7 @@ ngx_media_srt_haivision_connect_shared(const u_char *host, ngx_uint_t port,
         u_char  id[NGX_MEDIA_SRT_STREAMID_MAX + 1];
 
         if (streamid_len > NGX_MEDIA_SRT_STREAMID_MAX) {
+            ngx_media_srt_note_error("stream ID too long");
             (void) srt_close(sock);
             return NULL;
         }
@@ -1212,6 +1215,7 @@ ngx_media_srt_haivision_connect_shared(const u_char *host, ngx_uint_t port,
     /* Allocate the wrapper before any asynchronous operation can start. */
     session = ngx_media_srt_session_wrap(NULL, sock, log);
     if (session == NULL) {
+        ngx_media_srt_note_error("could not allocate SRT session");
         return NULL;
     }
 

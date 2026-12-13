@@ -671,8 +671,10 @@ ngx_media_srt_out_resolve(const ngx_media_srt_output_conf_t *conf,
 static ngx_media_srt_session_t *
 ngx_media_srt_out_dial(ngx_media_srt_outputs_t *outs,
     const ngx_media_srt_output_conf_t *conf,
-    const ngx_media_dns_address_t *address, ngx_uint_t shard)
+    const ngx_media_dns_address_t *address, ngx_uint_t shard,
+    const char **failure)
 {
+    ngx_media_srt_session_t *session;
     char host[INET6_ADDRSTRLEN];
     const void *ip;
     int family = address->addr.ss_family;
@@ -681,14 +683,22 @@ ngx_media_srt_out_dial(ngx_media_srt_outputs_t *outs,
          ? (const void *) &((const struct sockaddr_in *) &address->addr)->sin_addr
          : (const void *) &((const struct sockaddr_in6 *) &address->addr)->sin6_addr;
     if (inet_ntop(family, ip, host, sizeof(host)) == NULL) {
+        *failure = "could not format destination address";
         return NULL;
     }
 
     /* The stable logical lane is also the transport's multiplexer group. */
-    return ngx_media_srt_connect_shared((u_char *) host, conf->port,
+    session = ngx_media_srt_connect_shared((u_char *) host, conf->port,
         conf->streamid.len ? conf->streamid.data : NULL, conf->streamid.len,
         conf->connect_timeout, conf->params, (shard % outs->mux_groups) + 1,
         outs->log);
+    if (session == NULL) {
+        *failure = ngx_media_srt_last_error();
+        if (**failure == '\0') {
+            *failure = "could not start SRT connect";
+        }
+    }
+    return session;
 }
 
 /* The destination keeps its slot until its abandoned handshake is closed.
@@ -788,7 +798,8 @@ ngx_media_srt_out_connect(ngx_media_srt_outputs_t *outs,
         rc = ngx_media_srt_out_resolve(&conf, &dns, choice, now, &deadline,
                                        &address, outs->log);
         if (rc == NGX_OK) {
-            pending = ngx_media_srt_out_dial(outs, &conf, &address, dest->shard);
+            pending = ngx_media_srt_out_dial(outs, &conf, &address, dest->shard,
+                                             &connect_failure);
             deadline = now + conf.connect_timeout;
         }
     }
@@ -840,9 +851,11 @@ ngx_media_srt_out_connect(ngx_media_srt_outputs_t *outs,
         ngx_media_srt_out_defer_close(outs, dest, pending);
         (void) pthread_mutex_unlock(&dest->mutex);
         if (connect_failure != NULL) {
+            const char *stage = (pending == NULL) ? "dial" : "handshake";
+
             ngx_log_error(NGX_LOG_WARN, outs->log, 0,
-                          "media: srt output %ui handshake failed: %s",
-                          index, connect_failure);
+                          "media: srt output %ui %s failed: %s",
+                          index, stage, connect_failure);
         }
         ngx_media_dns_release(dns);
         ngx_media_srt_out_report(outs, index, NGX_MEDIA_SRT_OUT_EVENT_FAILED);

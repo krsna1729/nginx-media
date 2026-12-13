@@ -15,7 +15,7 @@
   },
   {
     "lane": "gcc",
-    "fingerprint": "c821cfbd1fe16af0fda92978e1304fc6adcf3f72fd5763f923ead068907120ab",
+    "fingerprint": "c319c907c81224a83df0b1ab247bcc7db831d8768043f0ff13d69e539b2069d8",
     "reason": "The raw GCC16 shutdown trace repeats an already-freed caller head. ngx_media_srt_haivision_session_close unlinks that exact head to session->next before freeing it. Caller/listener membership is immutable after wrapping; mux_release only decrements a locked counter and cannot free a wrapper. srt_close receives an integer handle, not the wrapper. Module teardown joins sender, pending-close reaper and ingest threads before backend traversal, so each shutdown iteration consumes a different live node or NULL.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
