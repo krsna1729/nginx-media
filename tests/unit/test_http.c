@@ -803,6 +803,32 @@ egress_dns_reordered_answers(void)
 }
 
 static void
+egress_dns_hostname_bound(void)
+{
+    u_char name[NGX_MEDIA_DNS_HOST_MAX + 1];
+    ngx_str_t host = { NGX_MEDIA_DNS_HOST_MAX, name };
+    ngx_media_dns_query_t *q;
+    int fd = dns_blackhole();
+
+    TEST_CASE("egress DNS admits a maximum-length host and refuses a longer one");
+    memset(name, 'a', sizeof(name));
+    name[63] = name[127] = name[191] = '.';
+    TEST_ASSERT_EQ_INT(ngx_media_dns_start(), NGX_OK);
+    q = ngx_media_dns_submit(&host, 1935, AF_INET, SOCK_STREAM);
+    TEST_ASSERT_NOT_NULL(q);
+    ngx_media_dns_release(q);
+
+    host.len = sizeof(name);
+    q = ngx_media_dns_submit(&host, 1935, AF_INET, SOCK_STREAM);
+    TEST_ASSERT(q == NULL);
+    ngx_media_dns_release(q);
+
+    ngx_media_dns_stop();
+    dns_port = 0;
+    (void) close(fd);
+}
+
+static void
 egress_dns_cancellation(void)
 {
     enum { BUDGET = 4096, ACTIVE = 64 };
@@ -1235,6 +1261,7 @@ main(void)
     (void) unlink(certpath);
     dns_operations();
     egress_dns_reordered_answers();
+    egress_dns_hostname_bound();
     egress_dns_cancellation();
     connect_address_fallback();
     hls_lifecycle();

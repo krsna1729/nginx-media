@@ -529,7 +529,12 @@ ngx_media_dns_query_t *
 ngx_media_dns_submit(const ngx_str_t *host, ngx_uint_t port, int family,
     int socktype)
 {
-    ngx_media_dns_query_t *q = calloc(1, sizeof(*q));
+    ngx_media_dns_query_t *q;
+
+    if (host->len > NGX_MEDIA_DNS_HOST_MAX) {
+        return NULL;
+    }
+    q = calloc(1, sizeof(*q));
 
     if (q == NULL) {
         return NULL;
