@@ -60,7 +60,8 @@ COVERAGE_GCOV ?= gcov
 # Every standalone suite belongs to the normal sanitizer run.
 TESTS := $(basename $(wildcard test_*.c))
 TSAN_TESTS := test_record test_lifecycle test_feed test_stream test_owner \
-              test_srt_output test_hls_ingest test_http
+              test_srt_output test_hls_ingest test_http test_file \
+              test_hls_writer
 BINS := $(addprefix build/,$(TESTS))
 TSAN_BINS := $(addprefix build/tsan/,$(TSAN_TESTS))
 NATIVE_BINS := $(addprefix build/native/,$(TESTS))
@@ -113,13 +114,17 @@ build/obj/$(1)/http/%.o: %.c build/obj/$(1)/.config
 	    $(5) $$(CPPFLAGS) $$(WARN) $$(DEFS) -DNGX_MEDIA_TEST_REAL_HTTP \
 	    $$(INCLUDES) $$(HTTP_CFLAGS) $(6) -MMD -MP -MF $$(@:.o=.d) -c $$< -o $$@
 
-$$(addprefix $(2)/,$$(filter-out test_http test_hls_ingest,$(3))): $(2)/%: build/obj/$(1)/common/%.o $$($(1)_COMMON) build/obj/$(1)/.config
+$$(addprefix $(2)/,$$(filter-out test_http test_hls_ingest test_file,$(3))): $(2)/%: build/obj/$(1)/common/%.o $$($(1)_COMMON) build/obj/$(1)/.config
 	@mkdir -p $$(@D)
 	$(4) $(5) $$(WARN) $(6) $$(LDFLAGS) -o $$@ $$(filter %.o,$$^) $$(LDLIBS)
 
 $(2)/test_hls_ingest: build/obj/$(1)/common/test_hls_ingest.o $$($(1)_COMMON) build/obj/$(1)/common/src/core/ngx_media_hls_ingest.o build/obj/$(1)/.config
 	@mkdir -p $$(@D)
 	$(4) $(5) $$(WARN) $(6) $$(LDFLAGS) -o $$@ $$(filter %.o,$$^) $$(LDLIBS) -Wl,--wrap=fdopen
+
+$(2)/test_file: build/obj/$(1)/common/test_file.o $$($(1)_COMMON) build/obj/$(1)/common/src/core/ngx_media_file.o build/obj/$(1)/.config
+	@mkdir -p $$(@D)
+	$(4) $(5) $$(WARN) $(6) $$(LDFLAGS) -o $$@ $$(filter %.o,$$^) $$(LDLIBS) -Wl,--wrap=read
 
 $(2)/test_http: build/obj/$(1)/http/test_http.o $$($(1)_HTTP) build/obj/$(1)/.config
 	@mkdir -p $$(@D)

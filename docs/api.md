@@ -503,11 +503,10 @@ path component.  The contract is tested with a YouTube-shaped endpoint
 `tests/integration/hls_push_conformance.sh`); nothing in the test suite talks
 to the platform.
 
-The profile's validated numbers are recorded on the destination.  They do not
-yet drive the segmenter, which still decides its own segmentation, and the
-profile's upload-method flag is not consulted by the publisher either — the
-generic publisher always uploads with PUT.  What the profile guarantees today is
-that the destination is one the platform would accept.
+The profile's validated numbers are recorded on the destination and drive
+egress: the segmenter follows the strictest enabled HLS-push destination's
+duration, the publisher's upload method maps `"PUT"`/`"POST"` to the request
+method, and `delete_expired` controls expired-object deletion.
 
 ## Desired state
 

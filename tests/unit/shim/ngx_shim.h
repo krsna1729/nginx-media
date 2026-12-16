@@ -24,6 +24,10 @@
 #include <errno.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #define ngx_strlen(s)  strlen((const char *) (s))
 #define ngx_string(str) { sizeof(str) - 1, (u_char *) (str) }
@@ -50,6 +54,38 @@ typedef struct {
 
 typedef struct ngx_pool_s  ngx_pool_t;
 typedef struct ngx_log_s   ngx_log_t;
+
+/*
+ * The portable media core opens and reads regular files through nginx's small
+ * fd wrappers.  The unit build maps them onto the host POSIX calls so the same
+ * source (including the file reader thread) compiles and links unchanged.
+ */
+typedef int                         ngx_fd_t;
+typedef off_t                       ngx_off_t;
+typedef struct stat                 ngx_file_info_t;
+
+typedef struct {
+    ngx_fd_t    fd;
+    ngx_off_t   offset;
+    ngx_log_t  *log;
+    ngx_str_t   name;
+} ngx_file_t;
+
+#define NGX_INVALID_FILE         ((ngx_fd_t) -1)
+#define NGX_FILE_ERROR           (-1)
+#define NGX_FILE_RDONLY          O_RDONLY
+#define NGX_FILE_WRONLY          O_WRONLY
+#define NGX_FILE_CREATE_OR_OPEN  O_CREAT
+#define NGX_FILE_OPEN            0
+#define NGX_FILE_TRUNCATE        O_TRUNC
+#define NGX_FILE_NONBLOCK        O_NONBLOCK
+
+#define ngx_open_file(name, mode, create, access)                             \
+    open((const char *) (name), (mode) | (create), (access))
+#define ngx_read_fd(fd, buf, size)  read((fd), (buf), (size))
+#define ngx_close_file(fd)          close(fd)
+#define ngx_fd_info(fd, fi)         fstat((fd), (fi))
+#define ngx_is_file(fi)             S_ISREG((fi)->st_mode)
 
 /* the small part of the nginx cycle the portable core can rely on */
 typedef struct ngx_cycle_s {
@@ -105,6 +141,7 @@ struct ngx_queue_s {
 #define NGX_ERROR      -1
 #define NGX_AGAIN      -2
 #define NGX_BUSY       -3
+#define NGX_DONE       -4
 #define NGX_DECLINED   -5
 
 /* allocation accounting: lets tests prove buffer and feed lifetimes */
@@ -129,6 +166,7 @@ extern int ngx_media_test_fail_alloc;
 #define NGX_LOG_DEBUG   8
 
 #define ngx_errno       errno
+#define NGX_EINTR       EINTR
 
 /*
  * nginx keeps the millisecond clock in a global its event loop refreshes.

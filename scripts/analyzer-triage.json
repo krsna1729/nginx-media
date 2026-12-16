@@ -57,7 +57,7 @@
   },
   {
     "lane": "gcc",
-    "fingerprint": "0d02e534864d48d13e88558ac3d202bf4d5f95e929ec07fa3fd08bc258ef4e82",
+    "fingerprint": "08589d50161c89ce22cf815aea02fe157c68d7df6313e2b7794197295e4ff21d",
     "reason": "GCC16's IPC restart trace resets payload to NULL but incorrectly keeps active true. frame_reset unconditionally clears active; the subsequent allocation branch returns immediately on failure and sets active only after obtaining payload. Production slots start zeroed/reset, no other payload/active mutations occur, and inconsistent frames reset then return. Existing IPC replacement-first-chunk regression exercises this exact restart and validates the replacement payload. Ordered offsets and <=4MiB total/64KiB fragments also exclude copy-size overflow on this x64 lane.",
     "owner": "nginx-media maintainers",
     "expires": "2027-01-31"
