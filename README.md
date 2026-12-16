@@ -64,7 +64,7 @@ Every claim below is produced by a command in this repository.
 | Capacity | `fanout_delay` percentiles (p50/p95/p99/p99.9) with conditions, a receiver storm against a 700 ms failover SLA, `bench-burst-sizing`'s real-media TS sweep, and `bench-capacity-quality`'s receiver-verified delivery ladders |
 | HLS push interop | inbound and outbound HLS push follow YouTube's HLS ingest and DASH-IF Live Media Ingest Interface-2; what to send us, what we send (measured), and the per-destination settings: `docs/hls-push-interop.md` |
 | ffmpeg interop | ffmpeg on both sides of every protocol - SRT, RTMP, HLS push, HLS pull and file in; HLS, RTMP play, SRT, RTMP push and HLS push out - with H.264/HEVC and AAC, judged on what ffmpeg decodes: `make ffmpeg-interop`, `docs/development.md` |
-| Benchmarks in CI | `scripts/bench-ci.sh` at four tiers - every pull request, every merge to main, nightly and weekly (fixed vs adaptive SRT senders, libsrt vs robotweax/srt) - with results appended to a history on the `gh-pages` branch |
+| Benchmarks in CI | `scripts/bench-ci.sh` at four tiers - every pull request and every merge to main automatically, plus manual-dispatch nightly and weekly runs (fixed vs adaptive SRT senders, libsrt vs robotweax/srt) - with results appended to a history on the `gh-pages` branch |
 | Scaling | `make bench-worker-scaling`, `make bench-ingest-egress`, and `make bench-ingest-egress-fanout` (where each side saturates, per thread) |
 | Static analysis | CodeQL on every pull request, on every push to main, and weekly |
 
@@ -107,6 +107,7 @@ make bench-burst-sizing        # MPEG-TS burst capacity sweep
 | [docs/operations.md](docs/operations.md) | running it: what to watch, failure modes, scaling, what is bounded |
 | [docs/development.md](docs/development.md) | building, testing, the conventions, and the traps that have bitten this codebase |
 | [docs/quickstart.md](docs/quickstart.md) | a runnable path from nothing to a program carrying media |
+| [docs/recipes.md](docs/recipes.md) | copy-paste SRT/RTMP/HLS failover and CDN relay recipes |
 | [docs/zig-analysis.md](docs/zig-analysis.md) | what moving parts of this to Zig would and would not buy |
 
 ## Container

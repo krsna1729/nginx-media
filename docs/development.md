@@ -645,7 +645,8 @@ tier (`.github/workflows/bench.yml` calls it): `pr` on every pull request,
 rungs plus the fixed-vs-adaptive SRT sender comparison, HLS preparation off,
 and libsrt vs robotweax/srt (both built from source at the pins in
 `scripts/srt-pins.sh` and recorded in each run, so a shift is ours and not the
-library's).
+library's). The `nightly.yml` and `weekly.yml` callers are manual-dispatch
+only; start them from Actions when a tier run is wanted.
 
 PR rungs remain 1, 16 and 32, at 15 seconds by default, matching branch's
 15-second default. `BENCH_SECONDS` overrides both tiers consistently. Their

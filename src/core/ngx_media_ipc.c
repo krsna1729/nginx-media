@@ -379,6 +379,27 @@ ngx_media_ipc_frame_feed(ngx_media_ipc_frame_t *frame,
             return NGX_ERROR;
         }
 
+        /*
+         * A complete single-chunk frame already owns its immutable payload
+         * buffer.  Share it by reference instead of allocating and copying a
+         * second buffer; the caller releases its own reference after the sink
+         * returns, while the frame keeps this one alive until reset.
+         */
+        if ((message->header.flags & NGX_MEDIA_IPC_FLAG_MORE) == 0
+            && message->header.total == message->length
+            && message->length > 0
+            && message->payload != NULL
+            && ngx_media_buf_size(message->payload) == message->length)
+        {
+            frame->payload = ngx_media_buf_ref(message->payload);
+            frame->header = message->header;
+            frame->capacity = message->header.total;
+            frame->received = message->length;
+            frame->active = 1;
+            (void) ngx_media_buf_freeze(frame->payload, frame->capacity);
+            return NGX_OK;
+        }
+
         frame->payload = ngx_media_buf_alloc(message->header.total);
 
         if (frame->payload == NULL) {

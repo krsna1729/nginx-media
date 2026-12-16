@@ -519,6 +519,7 @@ test_hls_segment_ceilings(void)
           "burst built");
     CHECK(ngx_media_hls_add_burst(&hls, &burst) == NGX_OK, "burst added");
     ngx_media_ts_mux_burst_destroy(&burst);
+    ngx_media_hls_drain(&hls);
 
     CHECK(hls.forced_cuts >= 1, "the clock forced a cut: %llu",
           (unsigned long long) hls.forced_cuts);
@@ -542,6 +543,7 @@ test_hls_segment_ceilings(void)
           "burst built");
     CHECK(ngx_media_hls_add_burst(&hls, &burst) == NGX_OK, "burst added");
     ngx_media_ts_mux_burst_destroy(&burst);
+    ngx_media_hls_drain(&hls);
 
     CHECK(hls.forced_cuts >= 1, "the byte ceiling forced a cut: %llu",
           (unsigned long long) hls.forced_cuts);

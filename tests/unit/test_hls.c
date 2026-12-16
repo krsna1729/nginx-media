@@ -285,6 +285,7 @@ test_program_directories(void)
         TEST_ASSERT_EQ_INT(ngx_media_hls_add_burst(&hls, &burst), NGX_OK);
         ngx_media_ts_mux_burst_destroy(&burst);
         TEST_ASSERT_EQ_INT(ngx_media_hls_finish(&hls), NGX_OK);
+        ngx_media_hls_drain(&hls);
         TEST_ASSERT_EQ_U64(hls.nsegments, 1);
         if (hls.nsegments == 1) {
             snprintf(files[i], sizeof(files[i]), "%s/%.*s", dirs[i]->data,
@@ -376,6 +377,7 @@ test_audio_below_opening_keyframe(fixture_t *f)
     TEST_ASSERT_EQ_U64(ngx_media_hls_pending_duration(&hls), 0);
 
     TEST_ASSERT_EQ_INT(ngx_media_hls_finish(&hls), NGX_OK);
+    ngx_media_hls_drain(&hls);
     TEST_ASSERT_EQ_U64(ngx_media_hls_segments(&hls), 1);
     if (ngx_media_hls_segments(&hls) == 1) {
         TEST_ASSERT_EQ_U64(hls.segments[0].duration, 0);
@@ -443,12 +445,14 @@ main(void)
     TEST_ASSERT_EQ_INT(make_burst(&f, &burst, 25, 900000, 3600, 10), NGX_OK);
     TEST_ASSERT_EQ_INT(ngx_media_hls_add_burst(&hls, &burst), NGX_OK);
     ngx_media_ts_mux_burst_destroy(&burst);
+    ngx_media_hls_drain(&hls);
 
     TEST_ASSERT_EQ_U64(ngx_media_hls_segments(&hls), 2);   /* at 0 and 10 */
     TEST_ASSERT_EQ_U64(hls.segments_written, 2);
     TEST_ASSERT(hls.npieces > 0);                          /* third in flight */
 
     TEST_ASSERT_EQ_INT(ngx_media_hls_finish(&hls), NGX_OK);
+    ngx_media_hls_drain(&hls);
     TEST_ASSERT_EQ_U64(ngx_media_hls_segments(&hls), 3);
 
     TEST_CASE("the playlist describes the segments");
@@ -571,6 +575,7 @@ main(void)
     TEST_ASSERT_EQ_INT(ngx_media_hls_add_burst(&hls, &burst), NGX_OK);
     ngx_media_ts_mux_burst_destroy(&burst);
     TEST_ASSERT_EQ_INT(ngx_media_hls_finish(&hls), NGX_OK);
+    ngx_media_hls_drain(&hls);
 
     TEST_ASSERT(hls.segments_written > segments);
     TEST_ASSERT(ngx_media_hls_segments(&hls) <= conf.max_segments);
@@ -586,6 +591,7 @@ main(void)
     TEST_ASSERT_EQ_INT(ngx_media_hls_add_burst(&hls, &burst), NGX_OK);
     ngx_media_ts_mux_burst_destroy(&burst);
     TEST_ASSERT_EQ_INT(ngx_media_hls_finish(&hls), NGX_OK);
+    ngx_media_hls_drain(&hls);
 
     {
         FILE  *fp;
@@ -629,6 +635,7 @@ main(void)
         TEST_ASSERT_EQ_INT(make_burst(&f, &burst, 25, 900000, 3600, 10), NGX_OK);
         TEST_ASSERT_EQ_INT(ngx_media_hls_add_burst(&small, &burst), NGX_OK);
         ngx_media_ts_mux_burst_destroy(&burst);
+        ngx_media_hls_drain(&small);
 
         forced = small.forced_cuts;
         TEST_ASSERT(forced > 0);
@@ -655,6 +662,7 @@ main(void)
                            NGX_OK);
         TEST_ASSERT_EQ_INT(ngx_media_hls_add_burst(&exact, &burst), NGX_OK);
         ngx_media_ts_mux_burst_destroy(&burst);
+        ngx_media_hls_drain(&exact);
 
         /* cut at 1, 2, 3 and 4 s - not at 2 and 4 */
         TEST_ASSERT_EQ_U64(ngx_media_hls_segments(&exact), 4);

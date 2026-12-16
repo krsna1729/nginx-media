@@ -448,6 +448,48 @@ test_abandoned_frame_and_flow(void)
           "delta video flows again");
 }
 
+static void
+test_single_chunk_zero_copy(void)
+{
+    ngx_media_ipc_frame_t      frame;
+    ngx_media_ipc_message_t    message;
+    ngx_media_buf_t           *buf;
+    ngx_uint_t                 refs;
+
+    TEST_CASE("single-chunk complete frames share one payload buffer");
+
+    memset(&frame, 0, sizeof(frame));
+    memset(&message, 0, sizeof(message));
+    message.header.total = 32;
+    message.header.offset = 0;
+    message.header.flags = 0;
+    message.header.media_type = NGX_MEDIA_TYPE_VIDEO;
+    message.header.codec = NGX_MEDIA_CODEC_H264;
+    message.length = 32;
+    buf = payload(32, 7);
+    message.payload = buf;
+    refs = ngx_media_buf_refs(buf);
+
+    CHECK(ngx_media_ipc_frame_feed(&frame, &message) == NGX_OK,
+          "complete single chunk delivered");
+    CHECK(frame.payload == buf, "frame adopts the received payload, not a copy");
+    CHECK(ngx_media_buf_refs(buf) == refs + 1,
+          "frame holds one additional reference");
+    CHECK(frame.active == 1 && frame.capacity == 32 && frame.received == 32,
+          "frame metadata records the complete payload");
+    CHECK(ngx_media_buf_size(frame.payload) == 32
+          && ngx_media_buf_data(frame.payload)[0] == 7
+          && ngx_media_buf_data(frame.payload)[31] == (u_char) (7 + 31),
+          "shared payload bytes remain intact");
+
+    ngx_media_buf_unref(buf);
+    CHECK(ngx_media_buf_refs(frame.payload) == 1,
+          "frame keeps payload alive after message release");
+    CHECK(ngx_media_buf_data(frame.payload)[0] == 7,
+          "shared payload readable until frame reset");
+    ngx_media_ipc_frame_reset(&frame);
+}
+
 int
 main(void)
 {
@@ -458,6 +500,7 @@ main(void)
     test_reassembly_rejects();
     test_malformed();
     test_abandoned_frame_and_flow();
+    test_single_chunk_zero_copy();
 
     TEST_LEAKS();
     TEST_MAIN_END();

@@ -4,6 +4,8 @@
 #include "ngx_media.h"
 #include "ngx_media_ts_mux.h"
 
+#include <pthread.h>
+
 /*
  * MPEG-TS HLS segmenter (goal doc 19).
  *
@@ -30,6 +32,14 @@
  */
 #define NGX_MEDIA_HLS_SEGMENTS_MAX 32
 
+/*
+ * Names of evicted segments waiting for the next playlist replacement to
+ * commit before they are unlinked.  The writer retries a pending replacement
+ * before writing another segment and drops that segment if it still fails, so
+ * this array bounds both remembered names and files on disk.
+ */
+#define NGX_MEDIA_HLS_UNLINK_MAX (NGX_MEDIA_HLS_SEGMENTS_MAX * 4)
+
 typedef struct {
     ngx_str_t   path;                /* directory that receives the files */
     ngx_str_t   playlist_name;       /* e.g. index.m3u8 */
@@ -40,6 +50,8 @@ typedef struct {
     size_t      max_segment_bytes;
     ngx_uint_t  max_segments;
     size_t      max_retained_bytes;
+    ngx_uint_t  max_jobs;
+    size_t      max_pending_bytes;
 } ngx_media_hls_conf_t;
 
 typedef struct {
@@ -55,6 +67,21 @@ typedef struct {
     size_t      bytes;
     unsigned    discontinuity:1;
 } ngx_media_hls_segment_t;
+
+typedef struct {
+    ngx_media_hls_piece_t  *pieces;
+    ngx_uint_t              npieces;
+    ngx_str_t               name;
+    size_t                  bytes;
+    size_t                  accounted_bytes;
+    ngx_msec_t              duration;
+    ngx_msec_t              target_duration;
+    ngx_msec_t              max_duration;
+    ngx_uint_t              max_segments;
+    size_t                  max_retained_bytes;
+    uint64_t                sequence;
+    unsigned                discontinuity:1;
+} ngx_media_hls_job_t;
 
 typedef struct {
     ngx_media_hls_conf_t  conf;
@@ -82,6 +109,33 @@ typedef struct {
     uint64_t   dropped_frames;
     uint64_t   bytes_written;
     uint64_t   errors;
+    uint64_t   jobs_dropped;
+    uint64_t   bytes_dropped;
+
+    /*
+     * Blocking file I/O runs on one bounded writer thread.  The producer
+     * transfers buffer references and name ownership into a queue slot; the
+     * writer writes the segment, replaces the playlist atomically, and only
+     * then unlinks segments that left the playlist window.
+     */
+    pthread_mutex_t         mutex;
+    pthread_cond_t          cond;
+    pthread_t               thread;
+    ngx_uint_t              thread_started;
+    unsigned                stop:1;
+    unsigned                stopped:1;
+    unsigned                discontinuity_lost:1;
+
+    ngx_media_hls_job_t    *jobs;
+    ngx_uint_t              jobs_capacity;
+    ngx_uint_t              jobs_head;
+    ngx_uint_t              jobs_tail;
+    ngx_uint_t              jobs_queued;
+    ngx_uint_t              pending_jobs;
+    size_t                  pending_bytes;
+
+    ngx_str_t               pending_unlink[NGX_MEDIA_HLS_UNLINK_MAX];
+    ngx_uint_t              npending_unlink;
 
     /*
      * Where a failure is reported.  The segmenter used to take a log and
@@ -115,6 +169,9 @@ ngx_int_t ngx_media_hls_discontinuity(ngx_media_hls_t *hls);
 
 /* close the current segment (stream end or reload) */
 ngx_int_t ngx_media_hls_finish(ngx_media_hls_t *hls);
+
+/* wait until every queued segment/playlist job has been written (tests) */
+void ngx_media_hls_drain(ngx_media_hls_t *hls);
 
 ngx_uint_t ngx_media_hls_segments(const ngx_media_hls_t *hls);
 ngx_msec_t ngx_media_hls_pending_duration(const ngx_media_hls_t *hls);

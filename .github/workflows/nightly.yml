@@ -7,8 +7,6 @@ name: nightly
 # fuzzers, then soaks the whole thing.
 
 on:
-  schedule:
-    - cron: "23 3 * * *"
   workflow_dispatch:
 
 concurrency:

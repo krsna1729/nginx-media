@@ -2991,6 +2991,7 @@ ngx_media_runtime_shutdown(ngx_log_t *log)
 
     ngx_media_hls_pull_stop_all();
     ngx_media_hls_ingest_stop_all();
+    ngx_media_file_stop_all();
 
     ngx_media_runtime_stop();
     ngx_media_route_worker_shutdown(log);
