@@ -122,9 +122,9 @@ typedef struct {
     pthread_cond_t          cond;
     pthread_t               thread;
     ngx_uint_t              thread_started;
-    unsigned                stop:1;
-    unsigned                stopped:1;
-    unsigned                discontinuity_lost:1;
+    ngx_uint_t              stop;
+    ngx_uint_t              stopped;
+    ngx_uint_t              discontinuity_lost;
 
     ngx_media_hls_job_t    *jobs;
     ngx_uint_t              jobs_capacity;

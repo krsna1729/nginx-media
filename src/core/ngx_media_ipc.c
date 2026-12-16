@@ -355,6 +355,11 @@ ngx_media_ipc_frame_feed(ngx_media_ipc_frame_t *frame,
         return NGX_ERROR;
     }
 
+    if (message->length > 0 && message->payload == NULL) {
+        ngx_media_ipc_frame_reset(frame);
+        return NGX_ERROR;
+    }
+
     /*
      * A first chunk while a frame is still open means the sender gave up on
      * the open one (a chunk send hit backpressure partway through).  The
@@ -396,7 +401,6 @@ ngx_media_ipc_frame_feed(ngx_media_ipc_frame_t *frame,
             frame->capacity = message->header.total;
             frame->received = message->length;
             frame->active = 1;
-            (void) ngx_media_buf_freeze(frame->payload, frame->capacity);
             return NGX_OK;
         }
 

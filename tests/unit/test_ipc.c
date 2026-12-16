@@ -490,6 +490,50 @@ test_single_chunk_zero_copy(void)
     ngx_media_ipc_frame_reset(&frame);
 }
 
+static void
+test_null_payload_rejected(void)
+{
+    ngx_media_ipc_frame_t      frame;
+    ngx_media_ipc_message_t    message;
+    ngx_media_buf_t           *buf;
+
+    TEST_CASE("positive-length messages without payload are rejected");
+
+    memset(&frame, 0, sizeof(frame));
+    memset(&message, 0, sizeof(message));
+    message.header.total = 16;
+    message.header.offset = 0;
+    message.length = 16;
+    message.payload = NULL;
+
+    CHECK(ngx_media_ipc_frame_feed(&frame, &message) == NGX_ERROR,
+          "NULL payload with positive length refused");
+    CHECK(frame.active == 0 && frame.payload == NULL,
+          "no frame state left behind");
+
+    /* An open partial frame is discarded rather than left to be spliced. */
+    memset(&message, 0, sizeof(message));
+    message.header.total = 16;
+    message.header.offset = 0;
+    message.header.flags = NGX_MEDIA_IPC_FLAG_MORE;
+    message.length = 8;
+    buf = payload(8, 3);
+    message.payload = buf;
+    CHECK(ngx_media_ipc_frame_feed(&frame, &message) == NGX_AGAIN,
+          "partial frame started");
+    ngx_media_buf_unref(buf);
+
+    memset(&message, 0, sizeof(message));
+    message.header.total = 16;
+    message.header.offset = 8;
+    message.length = 8;
+    message.payload = NULL;
+    CHECK(ngx_media_ipc_frame_feed(&frame, &message) == NGX_ERROR,
+          "continuation without payload refused");
+    CHECK(frame.active == 0 && frame.payload == NULL && frame.received == 0,
+          "partial frame reset after the malformed continuation");
+}
+
 int
 main(void)
 {
@@ -501,6 +545,7 @@ main(void)
     test_malformed();
     test_abandoned_frame_and_flow();
     test_single_chunk_zero_copy();
+    test_null_payload_rejected();
 
     TEST_LEAKS();
     TEST_MAIN_END();

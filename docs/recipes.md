@@ -124,8 +124,8 @@ origin playlist at `http://127.0.0.1:8080/hls/live/news/index.m3u8`. To force
 a switch without stopping the primary:
 
 ```sh
-curl -fsS -X POST "$API/streams/live/news/switch?source=encoder-b"
-curl -fsS -X POST "$API/streams/live/news/switchback"
+docker exec media curl -fsS -X POST "$API/streams/live/news/switch?source=encoder-b"
+docker exec media curl -fsS -X POST "$API/streams/live/news/switchback"
 ```
 
 Use `media_failover_switchback never` when a recovered primary must wait for
