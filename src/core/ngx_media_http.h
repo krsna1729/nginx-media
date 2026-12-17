@@ -71,6 +71,14 @@ ngx_int_t ngx_media_http_get(ngx_media_http_conn_t *c, const ngx_str_t *url,
     ngx_log_t *log);
 
 /*
+ * Whether url is an absolute HTTP(S) URL with the same scheme, host and port
+ * as base.  Both must parse as supported endpoints; invalid or unsupported
+ * URLs are not same-origin.
+ */
+ngx_uint_t ngx_media_http_same_origin(const ngx_str_t *base,
+    const ngx_str_t *url);
+
+/*
  * One request for the object `name` below url, on c's connection when it is
  * still open to the same endpoint, else on a new one; a stale kept
  * connection is replaced once.  method is "PUT", "POST" or "DELETE".  The

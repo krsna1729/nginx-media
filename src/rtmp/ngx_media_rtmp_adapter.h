@@ -61,6 +61,15 @@
 #define NGX_MEDIA_RTMP_AAC_SEQUENCE       0
 #define NGX_MEDIA_RTMP_AAC_RAW            1
 
+/*
+ * The largest AudioSpecificConfig a publisher may announce.  A FLV audio
+ * sequence header carries two bytes of flags before the config, so the whole
+ * sequence header stays inside the 1 KiB preparation buffer; normal AAC
+ * configs are two bytes (plus optional extensions), while a 16 MiB RTMP
+ * message can otherwise carry an arbitrary config blob.
+ */
+#define NGX_MEDIA_RTMP_ASC_MAX            1021
+
 #define NGX_MEDIA_RTMP_MAX_PARAM_SETS     4
 
 /* parsed AVCDecoderConfigurationRecord; the strings alias the input */

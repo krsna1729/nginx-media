@@ -1325,6 +1325,11 @@ ngx_media_rtmp_publisher_audio(ngx_media_rtmp_publisher_t *pub,
 
     if (packet_type == NGX_MEDIA_RTMP_AAC_SEQUENCE) {
 
+        if (len - 2 > NGX_MEDIA_RTMP_ASC_MAX) {
+            pub->errors++;
+            return NGX_OK;
+        }
+
         if (ngx_media_rtmp_asc_parse(data + 2, len - 2, &pub->asc) != NGX_OK) {
             pub->errors++;
             return NGX_OK;
@@ -1635,7 +1640,7 @@ static ngx_int_t
 ngx_media_rtmp_prepare_sequence(ngx_media_rtmp_prepare_t *prep,
     ngx_uint_t media_type, const ngx_media_track_t *track)
 {
-    u_char            body[1024];
+    u_char            body[2 + NGX_MEDIA_RTMP_ASC_MAX];
     u_char            avcc_record[512];
     size_t            body_len = 0, record_len = 0;
     ngx_media_buf_t  *payload;
@@ -1801,11 +1806,17 @@ sequence_body:
 
     } else {
         /* the audio configuration is the AudioSpecificConfig itself */
+        size_t  config_len = ngx_media_buf_size(track->config);
+
+        if (config_len > NGX_MEDIA_RTMP_ASC_MAX) {
+            prep->errors++;
+            return NGX_OK;
+        }
+
         body[0] = (u_char) ((NGX_MEDIA_RTMP_SOUND_AAC << 4) | 0x0F);
         body[1] = NGX_MEDIA_RTMP_AAC_SEQUENCE;
-        ngx_memcpy(body + 2, ngx_media_buf_data(track->config),
-                   ngx_media_buf_size(track->config));
-        body_len = 2 + ngx_media_buf_size(track->config);
+        ngx_memcpy(body + 2, ngx_media_buf_data(track->config), config_len);
+        body_len = 2 + config_len;
     }
 
     payload = ngx_media_buf_alloc(body_len);

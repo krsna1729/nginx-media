@@ -600,6 +600,14 @@ ngx_media_hls_pull_record(ngx_media_hls_pull_t *pull, const u_char *name,
     }
 }
 
+static ngx_uint_t
+ngx_media_hls_pull_absolute(const u_char *name, size_t len)
+{
+    return (len >= 7 && ngx_memcmp(name, (u_char *) "http://", 7) == 0)
+           || (len >= 8
+               && ngx_memcmp(name, (u_char *) "https://", 8) == 0);
+}
+
 /* absolute URL for a playlist entry, which may be relative or absolute */
 static ngx_int_t
 ngx_media_hls_pull_segment_url(ngx_media_hls_pull_t *pull, const u_char *name,
@@ -623,7 +631,20 @@ ngx_media_hls_pull_segment_url(ngx_media_hls_pull_t *pull, const u_char *name,
         return NGX_ERROR;
     }
 
-    if (len > 7 && ngx_memcmp(name, (u_char *) "http://", 7) == 0) {
+    if (ngx_media_hls_pull_absolute(name, len)) {
+        ngx_str_t  absolute = { len, (u_char *) name };
+
+        /*
+         * A playlist is untrusted content: an absolute URI it names must
+         * stay on the configured playlist's origin, so a compromised playlist
+         * cannot point the worker at another host, an internal address or a
+         * different scheme/port.  Relative entries still resolve below the
+         * playlist's own directory.
+         */
+        if (!ngx_media_http_same_origin(&pull->url, &absolute)) {
+            return NGX_ERROR;
+        }
+
         ngx_memcpy(pull->segment_url, name, len);
         pull->segment_url[len] = '\0';
         out->data = pull->segment_url;

@@ -193,6 +193,101 @@ test_edges(void)
     TEST_ASSERT_EQ_U64(len, 0);
 }
 
+static void
+test_sequences(void)
+{
+    static const char  bare[] =
+        "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE\n"
+        "#EXT-X-DISCONTINUITY-SEQUENCE\n#EXT-X-DISCONTINUITY\n"
+        "#EXTINF:2.0,\na.ts\n#EXTINF:2.0,\nb.ts\n";
+    static const char  bare_media_edge[] =
+        "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE";
+    static const char  bare_disc_edge[] =
+        "#EXTM3U\n#EXT-X-DISCONTINUITY-SEQUENCE";
+    static const char  huge_media_edge[] =
+        "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:"
+        "999999999999999999999999999999999999999999999999999999";
+    static const char  huge_disc_edge[] =
+        "#EXTM3U\n#EXT-X-DISCONTINUITY-SEQUENCE:"
+        "999999999999999999999999999999999999999999999999999999";
+    static const char  near_max[] =
+        "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:18446744073709551614\n"
+        "#EXTINF:2.0,\na.ts\n#EXTINF:2.0,\nb.ts\n";
+    static const char  max_media[] =
+        "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:18446744073709551615\n"
+        "#EXTINF:2.0,\na.ts\n#EXTINF:2.0,\nb.ts\n";
+    static const char  overflow_media[] =
+        "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:18446744073709551616\n"
+        "#EXTINF:2.0,\na.ts\n#EXTINF:2.0,\nb.ts\n";
+    static const char  max_disc[] =
+        "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:10\n"
+        "#EXT-X-DISCONTINUITY-SEQUENCE:18446744073709551615\n"
+        "#EXT-X-DISCONTINUITY\n#EXTINF:2.0,\na.ts\n"
+        "#EXTINF:2.0,\nb.ts\n";
+    static const char  *edges[] = {
+        bare_media_edge, bare_disc_edge, huge_media_edge, huge_disc_edge
+    };
+    ngx_media_hls_playlist_opts_t  opts = { 1, NULL, NULL, 0 };
+    static ngx_media_hls_playlist_info_t  info;
+    u_char                          *raw;
+    char                            out[4096];
+    size_t                          i, len, out_len;
+
+    TEST_CASE("bare sequence tags default to zero without leaving the line");
+    TEST_ASSERT_EQ_INT(rewrite(bare, &opts, out, sizeof(out), &info), NGX_OK);
+    TEST_ASSERT_EQ_U64(info.media_sequence, 1);
+    TEST_ASSERT(strstr(out, "#EXT-X-MEDIA-SEQUENCE:1\n") != NULL);
+    TEST_ASSERT(strstr(out, "#EXT-X-DISCONTINUITY-SEQUENCE:1\n") != NULL);
+
+    TEST_CASE("near-maximum sequence numbers keep their value");
+    TEST_ASSERT_EQ_INT(rewrite(near_max, &opts, out, sizeof(out), &info),
+                       NGX_OK);
+    TEST_ASSERT_EQ_U64(info.media_sequence, 18446744073709551615ULL);
+    TEST_ASSERT(strstr(out, "#EXT-X-MEDIA-SEQUENCE:18446744073709551615\n")
+                != NULL);
+
+    TEST_CASE("sequence addition overflow rejects the rewrite");
+    {
+        static const char  *overflow_cases[] = {
+            max_media, overflow_media, max_disc
+        };
+        u_char  overflow_out[4096];
+        size_t  overflow_len;
+
+        for (i = 0; i < sizeof(overflow_cases) / sizeof(overflow_cases[0]);
+             i++)
+        {
+            memset(overflow_out, 'Z', sizeof(overflow_out));
+            overflow_len = 12345;
+
+            TEST_ASSERT_EQ_INT(ngx_media_hls_playlist_rewrite(
+                                   (const u_char *) overflow_cases[i],
+                                   strlen(overflow_cases[i]), &opts,
+                                   overflow_out, sizeof(overflow_out),
+                                   &overflow_len, NULL),
+                               NGX_ERROR);
+            TEST_ASSERT_EQ_U64(overflow_len, 0);
+        }
+    }
+
+    TEST_CASE("sequence tags at the buffer edge and extreme values stay bounded");
+    opts.window = 0;
+    for (i = 0; i < sizeof(edges) / sizeof(edges[0]); i++) {
+        len = strlen(edges[i]);
+        raw = malloc(len);
+        TEST_ASSERT_NOT_NULL(raw);
+        if (raw == NULL) {
+            continue;
+        }
+        memcpy(raw, edges[i], len);
+        TEST_ASSERT_EQ_INT(ngx_media_hls_playlist_rewrite(
+                               raw, len, &opts, (u_char *) out,
+                               sizeof(out) - 1, &out_len, NULL),
+                           NGX_OK);
+        free(raw);
+    }
+}
+
 int
 main(void)
 {
@@ -203,6 +298,7 @@ main(void)
     test_gap();
     test_first();
     test_edges();
+    test_sequences();
 
     TEST_MAIN_END();
 }

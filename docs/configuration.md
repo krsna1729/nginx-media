@@ -577,10 +577,13 @@ sleep, so a large file cannot stall a worker.
 A **`hls_pull` source** fetches a playlist and its segments over HTTP or HTTPS,
 demuxes them and publishes frames through the same source gate as a publisher,
 so selection and compatibility need to know nothing about where the bytes came
-from.  Relative playlist entries resolve against the playlist's own directory,
-an optional `ca_file` supplies a trust anchor for an origin whose certificate
-is not in the system store, and when the playlist has nothing new the reader
-waits for the origin rather than spinning.
+from.  Relative playlist entries resolve against the playlist's own directory.
+Absolute segment entries are fetched only when they name the same scheme, host
+and port as the configured playlist URL; a compromised playlist cannot redirect
+the reader to another host, port or scheme.  An optional `ca_file` supplies a
+trust anchor for an origin whose certificate is not in the system store, and
+when the playlist has nothing new the reader waits for the origin rather than
+spinning.
 
 Each fetch has a ten-second total monotonic budget, including DNS, address
 fallback, TCP/TLS setup and complete response decoding. Removal/worker shutdown
@@ -599,7 +602,9 @@ segments and playlists; it does not scan the output directory.  Its `path` must
 match the program's output directory exactly, using the collision-free identity
 encoding described under `media_hls`; a literal unsafe name is not that path.
 The segmenter opens each file after atomic rename and queues that inode snapshot,
-which remains readable if HLS retention unlinks or replaces its path.
+which remains readable if HLS retention unlinks or replaces its path.  The
+notifier opens only regular files and does not follow a symlink at the sealed
+path.
 
 Each upload operation has a ten-second total DNS/connect/TLS/transfer/response
 budget. The segment-duration retry window is separate: a completed first

@@ -1148,6 +1148,32 @@ ngx_media_hls_push_adapt(void)
     }
 }
 
+/* the segmenter names directory + "/" + one flat component */
+static ngx_uint_t
+ngx_media_hls_push_direct_child(const ngx_str_t *directory,
+    const ngx_str_t *path)
+{
+    const u_char  *name;
+    size_t         name_len;
+
+    if (directory == NULL || path == NULL
+        || directory->len == 0 || path->len <= directory->len + 1)
+    {
+        return 0;
+    }
+
+    if (ngx_memcmp(directory->data, path->data, directory->len) != 0
+        || path->data[directory->len] != '/')
+    {
+        return 0;
+    }
+
+    name = path->data + directory->len + 1;
+    name_len = path->len - directory->len - 1;
+
+    return name_len > 0 && memchr(name, '/', name_len) == NULL;
+}
+
 void
 ngx_media_hls_push_sealed(const ngx_str_t *directory, const ngx_str_t *path,
     ngx_log_t *log)
@@ -1188,6 +1214,9 @@ ngx_media_hls_push_sealed(const ngx_str_t *directory, const ngx_str_t *path,
     file = NULL;
     err = (path->len > SIZE_MAX - sizeof(*file) - 1)
               ? ENAMETOOLONG : 0;
+    if (err == 0 && !ngx_media_hls_push_direct_child(directory, path)) {
+        err = EINVAL;
+    }
     if (err == 0) {
         bytes = sizeof(*file) + path->len + 1;
         file = calloc(1, bytes);
@@ -1199,7 +1228,12 @@ ngx_media_hls_push_sealed(const ngx_str_t *directory, const ngx_str_t *path,
     if (err == 0) {
         ngx_memcpy(file->path, path->data, path->len);
         file->path[path->len] = '\0';
-        fd = open((char *) file->path, O_RDONLY | O_CLOEXEC);
+        /*
+         * The segmenter notifies a sealed regular file; never follow a
+         * symlink (or block on a FIFO) swapped in at that path.
+         */
+        fd = open((char *) file->path,
+                  O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) {
             err = ngx_errno;
             free(file);
@@ -1211,7 +1245,9 @@ ngx_media_hls_push_sealed(const ngx_str_t *directory, const ngx_str_t *path,
             free(file);
             file = NULL;
 
-        } else if (!S_ISREG(st.st_mode) || st.st_size < 0) {
+        } else if (!S_ISREG(st.st_mode) || st.st_nlink != 1
+                   || st.st_size < 0)
+        {
             err = EINVAL;
             (void) close(fd);
             free(file);

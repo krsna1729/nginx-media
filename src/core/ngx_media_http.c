@@ -187,6 +187,29 @@ ngx_media_http_split(const ngx_str_t *url, ngx_str_t *host, ngx_int_t *port,
     return NGX_OK;
 }
 
+ngx_uint_t
+ngx_media_http_same_origin(const ngx_str_t *base, const ngx_str_t *url)
+{
+    ngx_str_t   base_host, url_host, base_target, url_target;
+    ngx_int_t   base_port, url_port;
+    ngx_uint_t  base_tls, url_tls;
+
+    if (base == NULL || url == NULL
+        || ngx_media_http_split(base, &base_host, &base_port, &base_target,
+                                &base_tls) != NGX_OK
+        || ngx_media_http_split(url, &url_host, &url_port, &url_target,
+                                &url_tls) != NGX_OK)
+    {
+        return 0;
+    }
+
+    return base_tls == url_tls
+           && base_port == url_port
+           && base_host.len == url_host.len
+           && ngx_strncasecmp(base_host.data, url_host.data,
+                              base_host.len) == 0;
+}
+
 static void
 ngx_media_http_dns_result(void *data, int status, int timeouts,
     struct ares_addrinfo *result)
