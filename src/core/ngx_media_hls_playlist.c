@@ -43,6 +43,39 @@ ngx_media_hls_playlist_header_tag(const u_char *line, size_t len)
     return 0;
 }
 
+static uint64_t
+ngx_media_hls_playlist_sequence(const u_char *line, size_t len,
+    const char *tag)
+{
+    size_t    i, n = strlen(tag);
+    uint64_t  value = 0;
+    unsigned  digit;
+
+    if (len <= n || line[n] != ':') {
+        return 0;
+    }
+
+    for (i = n + 1; i < len && (line[i] == ' ' || line[i] == '\t'); i++) {
+        /* skip optional whitespace after the colon, as strtoull did */
+    }
+
+    for ( ; i < len; i++) {
+        if (line[i] < '0' || line[i] > '9') {
+            break;
+        }
+
+        digit = (unsigned) (line[i] - '0');
+
+        if (value > (UINT64_MAX - digit) / 10) {
+            return UINT64_MAX;
+        }
+
+        value = value * 10 + digit;
+    }
+
+    return value;
+}
+
 static ngx_uint_t
 ngx_media_hls_playlist_is_missing(const ngx_media_hls_playlist_opts_t *opts,
     const u_char *uri, size_t len)
@@ -130,12 +163,14 @@ ngx_media_hls_playlist_rewrite(const u_char *in, size_t len,
             if (ngx_media_hls_playlist_tag(line, line_len,
                                            "#EXT-X-MEDIA-SEQUENCE"))
             {
-                media_seq = strtoull((char *) line + 22, NULL, 10);
+                media_seq = ngx_media_hls_playlist_sequence(
+                    line, line_len, "#EXT-X-MEDIA-SEQUENCE");
 
             } else if (ngx_media_hls_playlist_tag(line, line_len,
                                               "#EXT-X-DISCONTINUITY-SEQUENCE"))
             {
-                disc_seq = strtoull((char *) line + 30, NULL, 10);
+                disc_seq = ngx_media_hls_playlist_sequence(
+                    line, line_len, "#EXT-X-DISCONTINUITY-SEQUENCE");
             }
             continue;
         }
@@ -216,6 +251,22 @@ ngx_media_hls_playlist_rewrite(const u_char *in, size_t len,
 
     for (i = 0; i < first; i++) {
         removed_disc += segs[i].discontinuity;
+    }
+
+    /*
+     * Advancing a sequence past the trimmed segments must not wrap: a
+     * saturated or extreme tag has no representable successor.
+     */
+    if (first > 0
+        && media_seq > UINT64_MAX - (uint64_t) first)
+    {
+        goto done;
+    }
+
+    if (removed_disc > 0
+        && disc_seq > UINT64_MAX - (uint64_t) removed_disc)
+    {
+        goto done;
     }
 
     /* pass 2: the header, with the sequences moved past what was removed */

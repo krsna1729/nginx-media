@@ -11,6 +11,8 @@
 #include "ngx_media_test.h"
 
 #include "ngx_media_rtmp_wire.h"
+#include "ngx_media_rtmp_adapter.h"
+#include "ngx_media_hls_profile.h"
 #include "ngx_media_ts_demux.h"
 #include "ngx_media_owner.h"
 #include "ngx_media_hls_segmenter.h"
@@ -811,6 +813,206 @@ test_record_suffix(void)
 
 }
 
+static void
+test_rtmp_audio_config_bound(void)
+{
+    ngx_media_rtmp_publisher_t     pub;
+    ngx_media_rtmp_prepare_t       prep;
+    ngx_media_trackset_t           tracks;
+    ngx_media_track_t              track;
+    ngx_media_buf_t               *config;
+    const ngx_media_rtmp_media_t  *unit;
+    u_char                        *message;
+    size_t                         oversized = NGX_MEDIA_RTMP_ASC_MAX + 1;
+
+    TEST_CASE("rtmp: oversized AAC sequence config is refused at ingest "
+              "and preparation");
+
+    message = malloc(2 + oversized);
+    CHECK(message != NULL, "message buffer allocated");
+    if (message == NULL) {
+        return;
+    }
+
+    message[0] = 0xAF;
+    message[1] = NGX_MEDIA_RTMP_AAC_SEQUENCE;
+    message[2] = 0x11;
+    message[3] = 0x90;
+    memset(message + 4, 0, oversized - 2);
+
+    CHECK(ngx_media_rtmp_publisher_init(&pub, NULL) == NGX_OK,
+          "publisher initialised");
+
+    CHECK(ngx_media_rtmp_publisher_feed(&pub, NGX_MEDIA_RTMP_MSG_AUDIO, 0,
+                                       message, 2 + oversized, NULL, NULL, NULL)
+          == NGX_OK,
+          "oversized sequence message is skipped, not fatal");
+    CHECK(pub.errors == 1, "oversized config counted as an error: %lu",
+          (unsigned long) pub.errors);
+    CHECK(pub.tracks.count == 0, "no oversized track config allocated");
+    CHECK(pub.configs == 0, "no config frame emitted for oversized config");
+
+    /* a normal 2-byte AudioSpecificConfig is still accepted */
+    message[2] = 0x11;
+    message[3] = 0x90;
+
+    CHECK(ngx_media_rtmp_publisher_feed(&pub, NGX_MEDIA_RTMP_MSG_AUDIO, 0,
+                                       message, 4, NULL, NULL, NULL) == NGX_OK,
+          "normal AAC sequence header accepted");
+    CHECK(pub.tracks.count == 1, "a normal audio track was added");
+    CHECK(pub.configs == 1, "normal config frame emitted");
+    CHECK(pub.errors == 1, "normal config does not add an error");
+
+    /* the largest accepted config still prepares a sequence header */
+    memset(message + 4, 0, oversized - 2);
+    CHECK(ngx_media_rtmp_publisher_feed(&pub, NGX_MEDIA_RTMP_MSG_AUDIO, 0,
+                                       message, 2 + NGX_MEDIA_RTMP_ASC_MAX,
+                                       NULL, NULL, NULL) == NGX_OK,
+          "maximum-size AAC sequence header accepted");
+    CHECK(pub.errors == 1, "maximum-size config is within the bound");
+    CHECK(pub.configs == 2, "maximum-size config frame emitted");
+    CHECK(pub.tracks.tracks[0].config != NULL
+          && ngx_media_buf_size(pub.tracks.tracks[0].config)
+             == NGX_MEDIA_RTMP_ASC_MAX,
+          "config is stored at the bound, not truncated");
+
+    ngx_media_rtmp_prepare_init(&prep, 8, 0);
+    CHECK(ngx_media_rtmp_prepare_announce(&prep, &pub.tracks) == NGX_OK,
+          "maximum-size track prepares a sequence header");
+    unit = ngx_media_rtmp_fanout_next(&prep.fan, 0);
+    CHECK(unit != NULL && unit->config == 1 && unit->type == NGX_MEDIA_RTMP_MSG_AUDIO,
+          "one audio sequence header unit");
+    CHECK(unit != NULL
+          && ngx_media_buf_size(unit->payload)
+             == 2 + NGX_MEDIA_RTMP_ASC_MAX,
+          "sequence header body holds the whole bounded config: %lu",
+          unit != NULL ? (unsigned long) ngx_media_buf_size(unit->payload) : 0);
+    if (unit != NULL) {
+        const u_char  *b = ngx_media_buf_data(unit->payload);
+
+        CHECK(b[0] == (0xAF & 0xFF), "AAC sound flags: %02x", b[0]);
+        CHECK(b[1] == NGX_MEDIA_RTMP_AAC_SEQUENCE, "sequence packet type");
+        CHECK(b[2] == 0x11 && b[3] == 0x90, "config copied after header");
+    }
+    ngx_media_rtmp_prepare_destroy(&prep);
+    ngx_media_rtmp_publisher_destroy(&pub);
+
+    /*
+     * A track config can also arrive from a routed or other ingest path that
+     * does not run the RTMP publisher's check.  Preparation must refuse it
+     * rather than copy past its stack buffer.
+     */
+    CHECK(ngx_media_trackset_init(&tracks, 2, NULL) == NGX_OK,
+          "trackset initialised");
+
+    config = ngx_media_buf_alloc(oversized);
+    CHECK(config != NULL, "oversized config buffer allocated");
+    if (config != NULL) {
+        memset(ngx_media_buf_data(config), 0, oversized);
+        (void) ngx_media_buf_freeze(config, oversized);
+
+        ngx_memzero(&track, sizeof(track));
+        track.media_type = NGX_MEDIA_TYPE_AUDIO;
+        track.codec = NGX_MEDIA_CODEC_AAC;
+        track.payload_format = NGX_MEDIA_PAYLOAD_ADTS;
+        track.config = config;
+
+        CHECK(ngx_media_trackset_add(&tracks, &track) >= 0,
+              "oversized track added for preparation test");
+        ngx_media_buf_unref(config);
+
+        ngx_media_rtmp_prepare_init(&prep, 8, 0);
+        CHECK(ngx_media_rtmp_prepare_announce(&prep, &tracks) == NGX_OK,
+              "oversized stream config is skipped safely");
+        CHECK(prep.errors == 1,
+              "oversized prepared config counted: %lu",
+              (unsigned long) prep.errors);
+        CHECK(ngx_media_rtmp_fanout_next(&prep.fan, 0) == NULL,
+              "no sequence header emitted from oversized config");
+        ngx_media_rtmp_prepare_destroy(&prep);
+    }
+
+    ngx_media_trackset_destroy(&tracks);
+    free(message);
+}
+
+static void
+test_redact_url(void)
+{
+    static const struct {
+        const char  *in;
+        const char  *want;
+    } cases[] = {
+        { "https://a.upload.youtube.com/http_upload_hls?cid=SECRET",
+          "https://a.upload.youtube.com/http_upload_hls" },
+        { "https://user:key@host/", "https:***" },
+        { "https://user:key@host", "https:***" },
+        { "https://user:key@host/path#fragment-secret", "https:***" },
+        { "https:/user:key@host", "https:***" },
+        { "https:///user:key@host", "https:***" },
+        { "https:/user:key@host/path", "https:***" },
+        { " https://user:key@host", "https:***" },
+        { "1https://user:key@host", "https:***" },
+        { "https:// /user:key@host", "https:***" },
+        { "https:/ /user:key@host", "https:***" },
+        { "https:\\/user:key@host", "https:***" },
+        { ":/user:key@host", "***" },
+        { "1:/user:key@host", "***" },
+        { "-:\\user:key@host", "***" },
+        { " //user:key@host", "***" },
+        { "x//user:key@host/path", "***" },
+        { "/https://user:key@host", "https:***" },
+        { "x/https://user:key@host", "https:***" },
+        { "//https://user:key@host", "https:***" },
+        { "x//https://user:key@host", "https:***" },
+        { "https://proxy/https://user:key@host", "https:***" },
+        { "x\\\\user:key@host/path", "***" },
+        { "\\\\user:key@host", "***" },
+        { "https://host/path#fragment-secret", "https://host/path" },
+        { "https:/host/path/@not-userinfo",
+          "https:/host/path/@not-userinfo" },
+        { "https:///host/path/@not-userinfo",
+          "https:///host/path/@not-userinfo" },
+        { "https://host/path?token=SECRET#fragment", "https://host/path" },
+        { "user:key@host/path", "***" },
+        { "user:key@host", "***" },
+        { "user:key@host?token=SECRET", "***" },
+        { "//user:key@host/path", "***" },
+        { "https://host/path/@not-userinfo",
+          "https://host/path/@not-userinfo" },
+        { "https://host:8443/path", "https://host:8443/path" },
+        { "plain/path", "plain/path" },
+    };
+    u_char     buf[128], small[8];
+    ngx_str_t  in, out;
+    size_t     i, want_len;
+
+    TEST_CASE("url redaction drops query/fragment and malformed userinfo");
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        in.data = (u_char *) cases[i].in;
+        in.len = strlen(cases[i].in);
+        want_len = strlen(cases[i].want);
+
+        ngx_media_redact_url(&in, buf, sizeof(buf), &out);
+
+        CHECK(out.len == want_len
+              && memcmp(out.data, cases[i].want, want_len) == 0,
+              "case %lu: redacted to '%.*s'", (unsigned long) i,
+              (int) out.len, out.data);
+        CHECK(out.data[out.len] == '\0', "case %lu is NUL terminated",
+              (unsigned long) i);
+    }
+
+    in = (ngx_str_t) { sizeof("https://user:key@host") - 1,
+                       (u_char *) "https://user:key@host" };
+    ngx_media_redact_url(&in, small, sizeof(small), &out);
+    CHECK(strcmp((char *) small, "***") == 0,
+          "a short buffer still masks userinfo without leaking: '%s'",
+          (char *) small);
+    CHECK(out.len == 3 && out.data == small, "short-buffer output length");
+}
+
 int
 main(void)
 {
@@ -826,6 +1028,8 @@ main(void)
     test_rtmp_player_reserve();
     test_nal_no_recursion();
     test_record_suffix();
+    test_rtmp_audio_config_bound();
+    test_redact_url();
 
     TEST_LEAKS();
     TEST_MAIN_END();

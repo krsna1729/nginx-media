@@ -440,12 +440,15 @@ finishes or times out.
 
 An HLS endpoint carries its key in the URL — YouTube's ingest does — so the
 endpoint is secret material.  Everything that reports one goes through the same
-redaction: everything from a `?` on is dropped, so
+redaction: everything from a `?` or `#` on is dropped, so
 `https://a.upload.youtube.com/http_upload_hls?cid=SECRET` reports as
 `https://a.upload.youtube.com/http_upload_hls`, and a URL that carries its
 credential as userinfo, `https://user:key@host/`, keeps its scheme and nothing
-else, reporting as `https:***`.  A value that is not URL-shaped passes through
-unchanged.
+else, reporting as `https:***` (a scheme-less or malformed userinfo URL reports
+as `***`).  Malformed delimiters are still checked conservatively: any `@`
+before the first path separator after the authority is masked, so malformed
+userinfo forms cannot leak credentials.  A value with no userinfo passes
+through unchanged outside the dropped query/fragment.
 
 The redaction happens where an endpoint is reported rather than being
 remembered at each call site, so the destination read, the desired-state

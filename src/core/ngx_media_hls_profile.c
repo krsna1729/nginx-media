@@ -127,53 +127,226 @@ ngx_media_hls_profile_apply(const ngx_media_hls_profile_t *profile,
     return NGX_OK;
 }
 
+static ngx_uint_t
+ngx_media_redact_alpha(u_char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static ngx_uint_t
+ngx_media_redact_scheme_char(u_char c)
+{
+    return ngx_media_redact_alpha(c) || (c >= '0' && c <= '9')
+           || c == '+' || c == '-' || c == '.';
+}
+
+static ngx_uint_t
+ngx_media_redact_space(u_char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+           || c == '\v' || c == '\f';
+}
+
+static ngx_uint_t
+ngx_media_redact_separator(u_char c)
+{
+    return c == '/' || c == '\\';
+}
+
+static ngx_uint_t
+ngx_media_redact_delim(u_char c)
+{
+    return ngx_media_redact_space(c) || ngx_media_redact_separator(c);
+}
+
+static const u_char *
+ngx_media_redact_scheme_start(const u_char *start, const u_char *colon)
+{
+    const u_char  *p = colon;
+
+    while (p > start && ngx_media_redact_scheme_char(p[-1])) {
+        p--;
+    }
+
+    /* tolerate malformed whitespace/digit-leading scheme prefixes */
+    while (p < colon && !ngx_media_redact_alpha(*p)) {
+        p++;
+    }
+
+    return (p < colon) ? p : NULL;
+}
+
+static void
+ngx_media_redact_mask(u_char *buf, size_t cap, ngx_str_t *out,
+    const u_char *scheme_start, size_t prefix_len)
+{
+    size_t  stars = 3;
+
+    if (prefix_len + stars + 1 <= cap) {
+        if (prefix_len > 0) {
+            ngx_memcpy(buf, scheme_start, prefix_len);
+        }
+        ngx_memcpy(buf + prefix_len, "***", stars);
+        buf[prefix_len + stars] = '\0';
+        out->len = prefix_len + stars;
+        return;
+    }
+
+    if (stars > cap - 1) {
+        stars = cap - 1;
+    }
+
+    ngx_memcpy(buf, "***", stars);
+    buf[stars] = '\0';
+    out->len = stars;
+}
+
 void
 ngx_media_redact_url(const ngx_str_t *url, u_char *buf, size_t cap,
     ngx_str_t *out)
 {
-    u_char  *end, *userinfo, *query;
-    size_t   len;
+    const u_char  *start, *end, *cut, *authority, *authority_end, *p, *r;
+    const u_char  *scheme_start;
+    u_char        *q, *h;
+    size_t         len, prefix_len;
+    ngx_uint_t     has_separator, separators;
 
     out->data = buf;
     out->len = 0;
 
-    if (url == NULL || url->len == 0 || buf == NULL || cap < 2) {
+    if (url == NULL || url->data == NULL || url->len == 0
+        || buf == NULL || cap < 2)
+    {
         return;
     }
 
-    end = url->data + url->len;
+    start = url->data;
+    end = start + url->len;
 
-    /* everything from the query on is credential material */
-    query = ngx_strlchr(url->data, end, '?');
-
-    if (query != NULL) {
-        end = query;
+    /* query strings and fragments are credential material too */
+    cut = end;
+    q = ngx_strlchr((u_char *) start, (u_char *) end, '?');
+    if (q != NULL && q < cut) {
+        cut = q;
+    }
+    h = ngx_strlchr((u_char *) start, (u_char *) end, '#');
+    if (h != NULL && h < cut) {
+        cut = h;
     }
 
-    /* and userinfo before the host, as in https://user:key@host/ */
-    userinfo = ngx_strlchr(url->data, end, '@');
+    /*
+     * Locate userinfo conservatively across the query/fragment-cut range.
+     *
+     * 1. Any scheme-like colon followed by a delimiter run (whitespace,
+     *    slash or backslash) containing a path separator: the authority is
+     *    the slice after the full run up to the next path separator.  Mask
+     *    with the scheme prefix if that slice holds an @.  Continue past
+     *    matches without @ so an embedded scheme URL inside a path is caught.
+     * 2. If no scheme match held userinfo, do the same for any delimiter run
+     *    containing two or more path separators (protocol-relative forms).
+     * 3. Finally, check start up to the first path separator for @.
+     */
+    for (p = start; p < cut; p++) {
+        if (*p != ':') {
+            continue;
+        }
 
-    if (userinfo != NULL) {
-        u_char  *scheme = ngx_strlchr(url->data, userinfo, '/');
+        r = p + 1;
+        has_separator = 0;
 
-        if (scheme != NULL && (size_t) (scheme + 1 - url->data) + 3 < cap) {
-            len = (size_t) (scheme + 1 - url->data);
-            ngx_memcpy(buf, url->data, len);
-            ngx_memcpy(buf + len, "***", 3);
-            buf[len + 3] = '\0';
-            out->len = len + 3;
+        while (r < cut && ngx_media_redact_delim(*r)) {
+            if (ngx_media_redact_separator(*r)) {
+                has_separator = 1;
+            }
+            r++;
+        }
 
+        if (!has_separator) {
+            continue;
+        }
+
+        scheme_start = ngx_media_redact_scheme_start(start, p);
+
+        authority_end = r;
+        while (authority_end < cut
+               && !ngx_media_redact_separator(*authority_end))
+        {
+            authority_end++;
+        }
+
+        if (authority_end > r
+            && ngx_strlchr((u_char *) r, (u_char *) authority_end, '@')
+               != NULL)
+        {
+            if (scheme_start == NULL) {
+                ngx_media_redact_mask(buf, cap, out, NULL, 0);
+            } else {
+                prefix_len = (size_t) (p + 1 - scheme_start);
+                ngx_media_redact_mask(buf, cap, out, scheme_start, prefix_len);
+            }
             return;
         }
     }
 
-    len = (size_t) (end - url->data);
+    for (p = start; p < cut; ) {
+        if (!ngx_media_redact_delim(*p)) {
+            p++;
+            continue;
+        }
+
+        r = p;
+        separators = 0;
+
+        while (r < cut && ngx_media_redact_delim(*r)) {
+            if (ngx_media_redact_separator(*r)) {
+                separators++;
+            }
+            r++;
+        }
+
+        if (separators >= 2) {
+            authority_end = r;
+            while (authority_end < cut
+                   && !ngx_media_redact_separator(*authority_end))
+            {
+                authority_end++;
+            }
+
+            if (authority_end > r
+                && ngx_strlchr((u_char *) r, (u_char *) authority_end, '@')
+                   != NULL)
+            {
+                ngx_media_redact_mask(buf, cap, out, NULL, 0);
+                return;
+            }
+        }
+
+        p = r;
+    }
+
+    authority = start;
+    authority_end = start;
+    while (authority_end < cut
+           && !ngx_media_redact_separator(*authority_end))
+    {
+        authority_end++;
+    }
+
+    if (authority_end > authority
+        && ngx_strlchr((u_char *) authority, (u_char *) authority_end, '@')
+           != NULL)
+    {
+        ngx_media_redact_mask(buf, cap, out, NULL, 0);
+        return;
+    }
+
+    len = (size_t) (cut - start);
 
     if (len >= cap) {
         len = cap - 1;
     }
 
-    ngx_memcpy(buf, url->data, len);
+    ngx_memcpy(buf, start, len);
     buf[len] = '\0';
     out->len = len;
 }

@@ -80,8 +80,8 @@ typedef struct {
     unsigned short port;
     pthread_t thread;
     SSL_CTX *tls;
-    const char *responses[2];
-    size_t response_sizes[2];
+    const char *responses[8];
+    size_t response_sizes[8];
     unsigned nresponses;
     unsigned fragment;
     unsigned dribble;
@@ -961,6 +961,57 @@ stream_start(ngx_media_stream_t *stream)
 }
 
 static void
+same_origin_cases(void)
+{
+    static const struct {
+        const char  *base;
+        const char  *url;
+        ngx_uint_t   same;
+    } cases[] = {
+        { "http://origin.example/live/index.m3u8",
+          "http://origin.example/live/seg.ts", 1 },
+        { "http://origin.example/live/index.m3u8",
+          "http://ORIGIN.EXAMPLE/live/seg.ts", 1 },
+        { "http://origin.example/live/index.m3u8",
+          "http://origin.example:80/live/seg.ts", 1 },
+        { "http://origin.example/live/index.m3u8",
+          "http://origin.example:81/live/seg.ts", 0 },
+        { "https://origin.example/live/index.m3u8",
+          "https://origin.example:443/seg.ts", 1 },
+        { "https://origin.example/live/index.m3u8",
+          "http://origin.example/seg.ts", 0 },
+        { "http://origin.example/live/index.m3u8",
+          "http://other.example/live/seg.ts", 0 },
+        { "http://origin.example/live/index.m3u8",
+          "http://user:key@origin.example/live/seg.ts", 0 },
+        { "http://origin.example/live/index.m3u8",
+          "http://origin.example@evil.example/live/seg.ts", 0 },
+        { "http://[::1]:8080/live/index.m3u8",
+          "http://[::1]:8080/live/seg.ts", 1 },
+        { "http://[::1]:8080/live/index.m3u8",
+          "http://[::1]:8081/live/seg.ts", 0 },
+        { "http://[::1]:8080/live/index.m3u8",
+          "http://[::2]:8080/live/seg.ts", 0 },
+        { "http://origin.example/live/index.m3u8",
+          "ftp://origin.example/live/seg.ts", 0 },
+        { "http://origin.example/live/index.m3u8",
+          "/live/seg.ts", 0 },
+    };
+    ngx_str_t  base, url;
+    size_t     i;
+
+    TEST_CASE("HTTP: same-origin check covers host case, ports, userinfo and IPv6");
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        base = (ngx_str_t) { strlen(cases[i].base),
+                             (u_char *) cases[i].base };
+        url = (ngx_str_t) { strlen(cases[i].url),
+                            (u_char *) cases[i].url };
+        TEST_ASSERT_EQ_U64(ngx_media_http_same_origin(&base, &url),
+                           cases[i].same);
+    }
+}
+
+static void
 hls_lifecycle(void)
 {
     ngx_media_stream_t stream;
@@ -1122,6 +1173,191 @@ hls_push_request_budget(void)
 
 
 static void
+hls_push_sealed_symlinks(void)
+{
+    const char *response =
+        "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n"
+        "Connection: close\r\n\r\n";
+    origin_t                    origin = { 0 };
+    ngx_media_stream_t          stream;
+    ngx_media_destination_t    *destination;
+    ngx_pool_t                 *pool;
+    ngx_str_t                   directory, path, endpoint;
+    char                        dir[] = "/tmp/nginx-media-push-symlink-XXXXXX";
+    char                        target[512], symlink_path[512], loop[512], hard[512];
+    char                        fifo[512], subdir[512], subfile[512], url[128];
+    uint64_t                    before, deadline;
+    int                         fd;
+
+    TEST_CASE("HLS push: sealed files reject symlinks and keep regular files");
+
+    TEST_ASSERT_NOT_NULL(mkdtemp(dir));
+    (void) snprintf(target, sizeof(target), "%s/real.ts", dir);
+    (void) snprintf(symlink_path, sizeof(symlink_path), "%s/link.ts", dir);
+    (void) snprintf(loop, sizeof(loop), "%s/loop.ts", dir);
+    (void) snprintf(hard, sizeof(hard), "%s/hard.ts", dir);
+    (void) snprintf(fifo, sizeof(fifo), "%s/fifo.ts", dir);
+
+    fd = open(target, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    TEST_ASSERT(fd >= 0);
+    TEST_ASSERT_EQ_INT(write(fd, "data", 4), 4);
+    TEST_ASSERT_EQ_INT(close(fd), 0);
+    TEST_ASSERT_EQ_INT(symlink("real.ts", symlink_path), 0);
+    TEST_ASSERT_EQ_INT(symlink("loop.ts", loop), 0);
+    TEST_ASSERT_EQ_INT(link(target, hard), 0);
+    TEST_ASSERT_EQ_INT(mkfifo(fifo, 0600), 0);
+
+    origin_start(&origin, NULL, response, strlen(response));
+    endpoint = origin_url(&origin, url, sizeof(url), 0, "localhost");
+    pool = stream_start(&stream);
+    TEST_ASSERT_EQ_INT(ngx_media_hls_push_register(NULL), NGX_OK);
+    destination = ngx_media_destination_add(&stream, S("push"),
+                                             NGX_MEDIA_DEST_HLS_PUSH, NULL);
+    TEST_ASSERT_NOT_NULL(destination);
+    directory = (ngx_str_t) { strlen(dir), (u_char *) dir };
+    TEST_ASSERT_EQ_INT(ngx_media_string_set(&destination->host, &endpoint, NULL),
+                       NGX_OK);
+    TEST_ASSERT_EQ_INT(ngx_media_string_set(&destination->path, &directory, NULL),
+                       NGX_OK);
+    destination->segment_duration_ms = 1000;
+    TEST_ASSERT_EQ_INT(ngx_media_destination_start(&stream, destination, NULL),
+                       NGX_OK);
+
+    before = ngx_media_hls_push_failed_total();
+    path = (ngx_str_t) { strlen(symlink_path), (u_char *) symlink_path };
+    ngx_media_hls_push_sealed(&directory, &path, NULL);
+    TEST_ASSERT_EQ_U64(ngx_media_hls_push_failed_total() - before, 1);
+
+    before = ngx_media_hls_push_failed_total();
+    path = (ngx_str_t) { strlen(loop), (u_char *) loop };
+    ngx_media_hls_push_sealed(&directory, &path, NULL);
+    TEST_ASSERT_EQ_U64(ngx_media_hls_push_failed_total() - before, 1);
+
+    before = ngx_media_hls_push_failed_total();
+    path = (ngx_str_t) { strlen(hard), (u_char *) hard };
+    ngx_media_hls_push_sealed(&directory, &path, NULL);
+    TEST_ASSERT_EQ_U64(ngx_media_hls_push_failed_total() - before, 1);
+    TEST_ASSERT_EQ_INT(unlink(hard), 0);
+
+    before = ngx_media_hls_push_failed_total();
+    path = (ngx_str_t) { strlen(fifo), (u_char *) fifo };
+    ngx_media_hls_push_sealed(&directory, &path, NULL);
+    TEST_ASSERT_EQ_U64(ngx_media_hls_push_failed_total() - before, 1);
+
+    /* a nested path is not a direct child of the configured directory */
+    (void) snprintf(subdir, sizeof(subdir), "%s/sub", dir);
+    TEST_ASSERT_EQ_INT(mkdir(subdir, 0700), 0);
+    (void) snprintf(subfile, sizeof(subfile), "%s/sub/nested.ts", dir);
+    fd = open(subfile, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    TEST_ASSERT(fd >= 0);
+    TEST_ASSERT_EQ_INT(close(fd), 0);
+    before = ngx_media_hls_push_failed_total();
+    path = (ngx_str_t) { strlen(subfile), (u_char *) subfile };
+    ngx_media_hls_push_sealed(&directory, &path, NULL);
+    TEST_ASSERT_EQ_U64(ngx_media_hls_push_failed_total() - before, 1);
+    (void) unlink(subfile);
+    (void) rmdir(subdir);
+
+    usleep(20000);
+    TEST_ASSERT_EQ_U64(atomic_load(&origin.accepted), 0);
+
+    before = ngx_media_hls_push_uploaded_total();
+    path = (ngx_str_t) { strlen(target), (u_char *) target };
+    ngx_media_hls_push_sealed(&directory, &path, NULL);
+    deadline = now_ms() + 2000;
+    while (ngx_media_hls_push_uploaded_total() == before
+           && now_ms() < deadline)
+    {
+        usleep(1000);
+    }
+    TEST_ASSERT_EQ_U64(ngx_media_hls_push_uploaded_total() - before, 1);
+
+    ngx_media_destination_remove(&stream, destination);
+    ngx_media_hls_push_stop();
+    ngx_media_stream_destroy(&stream);
+    ngx_destroy_pool(pool);
+    origin_stop(&origin);
+    (void) unlink(subfile);
+    (void) unlink(fifo);
+    (void) unlink(loop);
+    (void) unlink(symlink_path);
+    (void) unlink(target);
+    (void) rmdir(dir);
+}
+
+static void
+hls_pull_segment_origins(void)
+{
+    const char *segment =
+        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n"
+        "Connection: close\r\n\r\ndata";
+    origin_t                    other = { 0 };
+    origin_t                    source = { 0 };
+    ngx_media_stream_t          stream;
+    ngx_media_hls_pull_t       *pull;
+    ngx_pool_t                 *pool;
+    ngx_str_t                   endpoint;
+    char                        url[128], playlist[1200], response[2048];
+    uint64_t                    deadline;
+    int                         n, response_len;
+
+    TEST_CASE("HLS pull: absolute segment URLs stay on the playlist origin");
+
+    origin_start(&other, NULL, segment, strlen(segment));
+    source.nresponses = 3;
+    origin_start(&source, NULL, "", 0);
+
+    n = snprintf(playlist, sizeof(playlist),
+                 "#EXTM3U\n#EXT-X-TARGETDURATION:2\n"
+                 "#EXT-X-MEDIA-SEQUENCE:0\n"
+                 "#EXTINF:2,\nhttp://127.0.0.1:%u/private.ts\n"
+                 "#EXTINF:2,\nhttp://localhost:%u/cross.ts\n"
+                 "#EXTINF:2,\nhttp://127.0.0.1:%u/private-local.ts\n"
+                 "#EXTINF:2,\nhttps://localhost:%u/tls.ts\n"
+                 "#EXTINF:2,\nrel.ts\n"
+                 "#EXTINF:2,\nhttp://localhost:%u/live/abs.ts\n",
+                 other.port, other.port, source.port, source.port,
+                 source.port);
+    TEST_ASSERT(n > 0 && (size_t) n < sizeof(playlist));
+    response_len = snprintf(response, sizeof(response),
+                            "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n"
+                            "Connection: close\r\n\r\n%s", n, playlist);
+    TEST_ASSERT(response_len > 0 && (size_t) response_len < sizeof(response));
+    source.responses[0] = response;
+    source.response_sizes[0] = (size_t) response_len;
+    source.responses[1] = segment;
+    source.response_sizes[1] = strlen(segment);
+    source.responses[2] = segment;
+    source.response_sizes[2] = strlen(segment);
+
+    endpoint = origin_url(&source, url, sizeof(url), 0, "localhost");
+    n = snprintf(url + endpoint.len, sizeof(url) - endpoint.len,
+                 "index.m3u8");
+    TEST_ASSERT(n > 0 && (size_t) n < sizeof(url) - endpoint.len);
+    endpoint.len += (size_t) n;
+
+    pool = stream_start(&stream);
+    pull = ngx_media_hls_pull_open(&stream, S("pull"), &endpoint, NULL, NULL);
+    TEST_ASSERT_NOT_NULL(pull);
+
+    deadline = now_ms() + 2000;
+    while (atomic_load(&source.requests) < 3 && now_ms() < deadline) {
+        usleep(1000);
+    }
+    TEST_ASSERT_EQ_U64(atomic_load(&source.requests), 3);
+
+    usleep(100000);
+    TEST_ASSERT_EQ_U64(atomic_load(&other.accepted), 0);
+    TEST_ASSERT_EQ_U64(atomic_load(&source.requests), 3);
+
+    ngx_media_hls_pull_close(pull);
+    ngx_media_stream_destroy(&stream);
+    ngx_destroy_pool(pool);
+    origin_stop(&source);
+    origin_stop(&other);
+}
+
+static void
 input_boundaries(void)
 {
     ngx_media_http_conn_t c;
@@ -1264,8 +1500,11 @@ main(void)
     egress_dns_hostname_bound();
     egress_dns_cancellation();
     connect_address_fallback();
+    same_origin_cases();
     hls_lifecycle();
     hls_push_request_budget();
+    hls_push_sealed_symlinks();
+    hls_pull_segment_origins();
     TEST_LEAKS();
     TEST_MAIN_END();
 }
